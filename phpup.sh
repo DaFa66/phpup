@@ -6779,7 +6779,9 @@ refresh_website_root() {
     [[ -r "$APACHE_ROOT_CONF" ]] || return 0
     local root
     root=$(website_root_config "$APACHE_ROOT_CONF") || return 0
-    if [[ ! -f "$CONFIG_FILE" ]]; then
+    # A stock config can be restored by a package reinstall even when
+    # config.json still exists. Keep the installer on its setup path.
+    if ! grep -Fxq '# phpup website root' "$APACHE_ROOT_CONF"; then
         case "$root" in
             /var/www/html|/srv/http|"$BREW_PREFIX/var/www"|"$PORT_PREFIX/www/apache2/html") return 0 ;;
         esac
@@ -6800,6 +6802,7 @@ website_root_config() {
         }
         {
             lines[NR] = $0
+            if ($0 == "# phpup website root") managed = 1
             if (tolower($1) == "documentroot") {
                 root = $0
                 sub(/^[[:space:]]*[^[:space:]]+/, "", root)
@@ -6843,7 +6846,10 @@ website_root_config() {
                 match(lines[grant_line], /^[[:space:]]*/)
                 lines[grant_line] = substr(lines[grant_line], 1, RLENGTH) "<Directory \"" destination "\">"
             }
-            for (i = 1; i <= NR; i++) print lines[i]
+            for (i = 1; i <= NR; i++) {
+                if (i == root_line && !managed) print "# phpup website root"
+                print lines[i]
+            }
         }
     ' "$1"
 }

@@ -83,6 +83,22 @@ apply_website_root "$DEFAULT_DOC_ROOT"
 refresh_website_root
 [[ "$DOC_ROOT" == "$DEFAULT_DOC_ROOT" ]]
 
+# A package can restore the stock Apache config while phpup's config remains.
+stock="$BREW_PREFIX/var/www"
+mkdir -p "$stock"
+cat > "$conf" <<EOF
+DocumentRoot "$stock"
+<Directory "$stock">
+    AllowOverride None
+</Directory>
+EOF
+refresh_website_root
+[[ "$DOC_ROOT" == "$DEFAULT_DOC_ROOT" ]]
+APACHE_ROOT_CTL=apachectl
+apply_website_root "$stock"
+refresh_website_root
+[[ "$DOC_ROOT" == "$stock" ]]
+
 exec 3>&1
 parse_args website-root --path=
 CLI_JSON=1
