@@ -43,10 +43,22 @@ No arguments = today's interactive dashboard, byte-for-byte unchanged.
 | `restart` | stop + start | idempotent                                         |
 | `switch`  | stops one stack, starts another | hands ports 80/3306 over; see §13    |
 | `backup`  | writes a dump file | one portable SQL file; see §14                     |
+| `website-root` | reads or updates Apache configuration | macOS/Linux only, requires elevation to update |
 | `version` | none         | prints script version, no config or stack access   |
 | `help`    | none         | usage text, exit 0                                 |
 
 Reserved for v2, do not alias these names: `install`, `update`, `delete`, `doctor`.
+
+### Website root
+
+`phpup website-root` prints the configured path. Add `--path <dir>` to serve
+an existing absolute directory. phpup validates the change with Apache and
+reloads it if running. Pass the original `$HOME/phpup/www` path to restore
+the default. In `status --json`, `paths.www` reports the configured root
+and `urls.phpinfo` is null for custom roots.
+
+With `--json`, the command returns `schema`, `ok`, `code`, `path`, and
+`message`. JSON changes require root or cached sudo credentials.
 
 ### `version` output
 

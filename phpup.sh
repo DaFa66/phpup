@@ -14,7 +14,8 @@ REMOTE_URL='https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh'
 # Runtime version (the script is usually streamed, so no file to grep).
 PHPUP_VERSION="1.3.5"
 BASE_DIR="${HOME}/phpup"
-DOC_ROOT="${BASE_DIR}/www"
+DEFAULT_DOC_ROOT="${BASE_DIR}/www"
+DOC_ROOT="$DEFAULT_DOC_ROOT"
 LOGS_DIR="${BASE_DIR}/logs"
 # PHP session store: kept inside the stack, out of the system temp directory
 # that every PHP process on the host shares.
@@ -1071,6 +1072,10 @@ switch_fpm_pacman() {
 }
 
 verify_apache_php() {
+    if [[ $DOC_ROOT != "$DEFAULT_DOC_ROOT" ]]; then
+        printf 'skipped for custom website root\n'
+        return 0
+    fi
     # Version string Apache actually serves through PHP-FPM (phpinfo probe)
     local probe="${DOC_ROOT}/phpinfo.php"
     if [[ ! -f "$probe" ]]; then
@@ -1812,7 +1817,7 @@ show_dashboard() {
         printf "${BOLD}Quick Info:${RESET}\n"
         printf "~~~~~~~~~~~\n"
         printf "Where to put website files?  ${CYAN}%s${RESET}\n" "$DOC_ROOT"
-        printf "How to test your PHP setup?  ${CYAN}http://localhost/phpinfo.php${RESET}\n"
+        [[ $DOC_ROOT != "$DEFAULT_DOC_ROOT" ]] || printf "How to test your PHP setup?  ${CYAN}http://localhost/phpinfo.php${RESET}\n"
         printf "Where to access phpMyAdmin?  ${CYAN}http://localhost/phpmyadmin${RESET}\n"
         printf "How to log into phpMyAdmin?  ${CYAN}Username: root | Password: [blank]${RESET}\n"
         printf "\n"
@@ -1839,6 +1844,7 @@ show_dashboard() {
         printf "${CYAN}${UNDERLINE}R${RESET}${CYAN}estart${RESET}  Restart all services.\n"
         printf "${CYAN}${UNDERLINE}S${RESET}${CYAN}tart${RESET}    Start / Stop services.\n"
         printf "${CYAN}${UNDERLINE}B${RESET}${CYAN}ackup${RESET}   Back up all databases and users to an SQL file.\n"
+        printf "${CYAN}${UNDERLINE}W${RESET}${CYAN}ebsite-root${RESET}  Change the directory Apache serves.\n"
         printf "${CYAN}${UNDERLINE}D${RESET}${CYAN}elete${RESET}   Delete the web stack.\n"
     fi
     printf "${CYAN}${UNDERLINE}Q${RESET}${CYAN}uit${RESET}     Quit this application.\n"
@@ -2258,8 +2264,10 @@ configure_apache() {
     sed -i.bak "s/#ServerName www.example.com:8080/ServerName localhost:80/g" "$conf"
     print_ok "Set ServerName to localhost:80"
 
-    sed -i.bak "s@${BREW_PREFIX}/var/www@$DOC_ROOT@g" "$conf"
-    print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sed -i.bak "s@${BREW_PREFIX}/var/www@$DOC_ROOT@g" "$conf"
+        print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    fi
 
     sed -i.bak "s@${BREW_PREFIX}/var/log/httpd/error_log@${LOGS_DIR}/apache_error.log@g" "$conf"
     sed -i.bak "s@${BREW_PREFIX}/var/log/httpd/access_log@${LOGS_DIR}/apache_access.log@g" "$conf"
@@ -2328,8 +2336,10 @@ PMAALIAS
     print_ok "Created phpMyAdmin alias"
 
     # Ensure www directory is writable by both user and Apache
-    sudo sh -c "chgrp -R _www '$DOC_ROOT' && chmod -R 775 '$DOC_ROOT'" 2>/dev/null || chgrp -R _www "$DOC_ROOT" && chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
-    print_ok "Set ${DOC_ROOT} group to _www (775)"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo sh -c "chgrp -R _www '$DOC_ROOT' && chmod -R 775 '$DOC_ROOT'" 2>/dev/null || chgrp -R _www "$DOC_ROOT" && chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+        print_ok "Set ${DOC_ROOT} group to _www (775)"
+    fi
 
     # Clean up sed backup files
     rm -f "${conf}.bak"
@@ -2351,13 +2361,16 @@ configure_apache_apt() {
             sudo cp "$site_conf" "${site_conf}.phpup.bak"
         fi
 
-        sudo sed -i "s@DocumentRoot /var/www/html@DocumentRoot ${DOC_ROOT}@" "$site_conf"
-        print_ok "Set DocumentRoot to ${DOC_ROOT}"
+        if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+            sudo sed -i "s@DocumentRoot /var/www/html@DocumentRoot ${DOC_ROOT}@" "$site_conf"
+            print_ok "Set DocumentRoot to ${DOC_ROOT}"
 
-        # Add Directory grant for new doc root (default Apache policy denies non-/var/www paths)
-        if ! grep -q "<Directory ${DOC_ROOT}>" "$site_conf"; then
-            sudo sed -i "s|</VirtualHost>|\t<Directory ${DOC_ROOT}>\n\t\tOptions Indexes FollowSymLinks\n\t\tAllowOverride All\n\t\tRequire all granted\n\t</Directory>\n\n</VirtualHost>|" "$site_conf"
-            print_ok "Added Directory grant for ${DOC_ROOT}"
+            # Add Directory grant for new doc root (default Apache policy denies non-/var/www paths)
+            if ! grep -Fq "<Directory ${DOC_ROOT}>" "$site_conf" &&
+                ! grep -Fq "<Directory \"${DOC_ROOT}\">" "$site_conf"; then
+                sudo sed -i "s|</VirtualHost>|\t<Directory ${DOC_ROOT}>\n\t\tOptions Indexes FollowSymLinks\n\t\tAllowOverride All\n\t\tRequire all granted\n\t</Directory>\n\n</VirtualHost>|" "$site_conf"
+                print_ok "Added Directory grant for ${DOC_ROOT}"
+            fi
         fi
 
         # AllowOverride All for .htaccess
@@ -2381,9 +2394,11 @@ configure_apache_apt() {
     fi
 
     # Ensure www directory is writable by both user and Apache
-    sudo chgrp -R www-data "$DOC_ROOT" 2>/dev/null || true
-    sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
-    print_ok "Set ${DOC_ROOT} group to www-data (775)"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo chgrp -R www-data "$DOC_ROOT" 2>/dev/null || true
+        sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+        print_ok "Set ${DOC_ROOT} group to www-data (775)"
+    fi
 
     # Ensure Apache can traverse the home directory (default 700 blocks www-data)
     chmod o+x "$HOME" 2>/dev/null || true
@@ -2429,17 +2444,21 @@ configure_apache_pacman() {
         print_ok "Set ServerName to localhost:80"
     fi
 
-    # DocumentRoot + its <Directory> block (Arch defaults to /srv/http)
-    sudo sed -i "s@DocumentRoot \"/srv/http\"@DocumentRoot \"${DOC_ROOT}\"@" "$conf"
-    sudo sed -i "s@<Directory \"/srv/http\">@<Directory \"${DOC_ROOT}\">@" "$conf"
-    print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        # DocumentRoot + its <Directory> block (Arch defaults to /srv/http)
+        sudo sed -i "s@DocumentRoot \"/srv/http\"@DocumentRoot \"${DOC_ROOT}\"@" "$conf"
+        sudo sed -i "s@<Directory \"/srv/http\">@<Directory \"${DOC_ROOT}\">@" "$conf"
+        print_ok "Set DocumentRoot to ${DOC_ROOT}"
 
-    # Ensure <Directory "${DOC_ROOT}"> allows .htaccess overrides + access
-    if grep -q "<Directory \"${DOC_ROOT}\">" "$conf" 2>/dev/null; then
-        sudo sed -i "\|<Directory \"${DOC_ROOT}\">|,|</Directory>|s/AllowOverride None/AllowOverride All/g" "$conf"
-        print_ok "Set AllowOverride All for ${DOC_ROOT}"
-    else
-        sudo tee -a "$conf" > /dev/null <<EOF
+        # Ensure <Directory "${DOC_ROOT}"> allows .htaccess overrides + access
+        if grep -q "<Directory \"${DOC_ROOT}\">" "$conf" 2>/dev/null; then
+            if ! sudo sed -i "\|<Directory \"${DOC_ROOT}\">|,\|</Directory>|s/AllowOverride None/AllowOverride All/g" "$conf"; then
+                print_err "Could not enable .htaccess overrides for ${DOC_ROOT}"
+                return 1
+            fi
+            print_ok "Set AllowOverride All for ${DOC_ROOT}"
+        else
+            sudo tee -a "$conf" > /dev/null <<EOF
 
 <Directory "${DOC_ROOT}">
     Options Indexes FollowSymLinks
@@ -2447,7 +2466,8 @@ configure_apache_pacman() {
     Require all granted
 </Directory>
 EOF
-        print_ok "Added Directory grant for ${DOC_ROOT}"
+            print_ok "Added Directory grant for ${DOC_ROOT}"
+        fi
     fi
 
     sudo sed -i 's/DirectoryIndex index\.html$/DirectoryIndex index.php index.html/' "$conf"
@@ -2465,11 +2485,13 @@ EOF
     fi
 
     # Ensure www and logs directories are writable by both user and Apache (http)
-    sudo chgrp -R http "$DOC_ROOT" 2>/dev/null || true
-    sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo chgrp -R http "$DOC_ROOT" 2>/dev/null || true
+        sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+        print_ok "Set ${DOC_ROOT} group to http (775)"
+    fi
     sudo chgrp http "$LOGS_DIR" 2>/dev/null || true
     sudo chmod 2775 "$LOGS_DIR" 2>/dev/null || true
-    print_ok "Set ${DOC_ROOT} group to http (775)"
 
     # Ensure http user can traverse $HOME and ~/phpup (default 700 blocks http)
     chmod o+x "$HOME" "$BASE_DIR" 2>/dev/null || true
@@ -2503,8 +2525,10 @@ configure_apache_ports() {
     print_ok "Set ServerName to localhost:80"
 
     # DocumentRoot + its <Directory> block (both reference /opt/local/www/apache2/html)
-    sudo sed -i.bak "s@${PORT_PREFIX}/www/apache2/html@$DOC_ROOT@g" "$conf"
-    print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo sed -i.bak "s@${PORT_PREFIX}/www/apache2/html@$DOC_ROOT@g" "$conf"
+        print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    fi
 
     # Logs — handle both relative ("logs/error_log", ServerRoot-dependent) and absolute forms
     sudo sed -i.bak "s@^ErrorLog.*@ErrorLog ${LOGS_DIR}/apache_error.log@" "$conf"
@@ -2554,9 +2578,11 @@ PMAALIAS
     print_ok "Created phpMyAdmin alias"
 
     # www dir writable by Apache (macOS _www, same as brew path)
-    sudo chgrp -R _www "$DOC_ROOT" 2>/dev/null || true
-    sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
-    print_ok "Set ${DOC_ROOT} group to _www (775)"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo chgrp -R _www "$DOC_ROOT" 2>/dev/null || true
+        sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+        print_ok "Set ${DOC_ROOT} group to _www (775)"
+    fi
 
     sudo rm -f "${conf}.bak"
 }
@@ -3757,8 +3783,10 @@ cmd_install() {
     sudo -v || true
 
     # Create directories
-    mkdir -p "$DOC_ROOT"
-    print_ok "Created directory: ${DOC_ROOT}"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        mkdir -p "$DOC_ROOT"
+        print_ok "Created directory: ${DOC_ROOT}"
+    fi
 
     mkdir -p "$LOGS_DIR"
     print_ok "Created directory: ${LOGS_DIR}"
@@ -3912,9 +3940,11 @@ cmd_install() {
         fi
     fi
 
-    # Create phpinfo.php (before chown takes ownership from user)
-    printf "<?php phpinfo(); ?>\n" > "${DOC_ROOT}/phpinfo.php"
-    print_ok "Created: ${DOC_ROOT}/phpinfo.php"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        # Create phpinfo.php (before chown takes ownership from user)
+        printf "<?php phpinfo(); ?>\n" > "${DOC_ROOT}/phpinfo.php"
+        print_ok "Created: ${DOC_ROOT}/phpinfo.php"
+    fi
 
     # Configure components
     configure_apache
@@ -3949,7 +3979,7 @@ cmd_install() {
         print_ok "INSTALLATION COMPLETE!"
         printf "\n"
         printf "${CYAN}Where to put website files?${RESET} %s\n" "$DOC_ROOT"
-        printf "${CYAN}How to test your PHP setup?${RESET} http://localhost/phpinfo.php\n"
+        [[ $DOC_ROOT != "$DEFAULT_DOC_ROOT" ]] || printf "${CYAN}How to test your PHP setup?${RESET} http://localhost/phpinfo.php\n"
         printf "${CYAN}Where to access phpMyAdmin?${RESET} http://localhost/phpmyadmin\n"
         printf "${CYAN}How to log into phpMyAdmin?${RESET} Username: root | Password: [blank]\n"
         printf "\n"
@@ -6329,6 +6359,7 @@ CLI_EXIT=0
 CLI_WARNINGS=""
 CLI_TO=""
 CLI_PATH=""
+CLI_PATH_SET=0
 CLI_DRY=0
 CLI_LIST=0
 CLI_ADD=0
@@ -6485,6 +6516,7 @@ build_cli_status_json() {
     # Prints the status payload on stdout. Also leaves the summary values in
     # CLI_* globals so the human renderer does not have to re-parse JSON
     # (json_get is a flat, first-match parser and cannot walk components).
+    refresh_website_root
     local os_name="linux"
     [[ "$OSTYPE" == darwin* ]] && os_name="darwin"
     local backend="brew"
@@ -6664,7 +6696,10 @@ build_cli_status_json() {
     printf '"phpmyadmin":{"installed":%s,"version":%s,"running":null,"pids":[],"ports":[],"url":%s,"notes":null}},' \
         "$(jbool "$PHPMYADMIN")" "$(jstr "$v_pma")" "$(jstr "$pma_url")"
 
-    printf '"urls":{"root":"http://localhost/","phpmyadmin":%s,"phpinfo":"http://localhost/phpinfo.php"},' "$(jstr "$pma_url")"
+    local phpinfo_url=""
+    [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]] && phpinfo_url="http://localhost/phpinfo.php"
+    printf '"urls":{"root":"http://localhost/","phpmyadmin":%s,"phpinfo":%s},' \
+        "$(jstr "$pma_url")" "$(jstr "$phpinfo_url")"
     printf '"paths":{"www":%s,"logs":%s,"downloads":%s},' \
         "$(jstr "$DOC_ROOT")" "$(jstr "$LOGS_DIR")" "$(jstr "${BASE_DIR}/downloads")"
     printf '"logs":{"apache_error":%s,"apache_access":%s,"php_errors":%s,"mariadb_error":%s},' \
@@ -6691,6 +6726,7 @@ cli_human_status() {
     fi
     printf 'mariadb     %-10s %s\n' "$CLI_MARIA_VER" "$([[ $CLI_MARIA_RUN == 1 ]] && echo running || echo stopped)" >&3
     printf 'phpmyadmin  %-10s %s\n' "$CLI_PMA_VER" "$CLI_PMA_URL" >&3
+    printf 'Website root: %s\n' "$DOC_ROOT" >&3
 }
 
 cmd_cli_status() {
@@ -6720,6 +6756,197 @@ cmd_cli_version() {
     CLI_EXIT=0
 }
 
+refresh_website_root() {
+    APACHE_ROOT_CONF=""
+    APACHE_ROOT_SERVICE=""
+    if [[ $USE_APT == 1 ]]; then
+        APACHE_ROOT_CONF=/etc/apache2/sites-available/000-default.conf
+        APACHE_ROOT_CTL=apache2ctl
+        APACHE_ROOT_SERVICE=apache2
+    elif [[ $USE_PACMAN == 1 ]]; then
+        APACHE_ROOT_CONF=/etc/httpd/conf/httpd.conf
+        APACHE_ROOT_CTL=apachectl
+        APACHE_ROOT_SERVICE=httpd
+    elif [[ $USE_PORTS == 1 ]]; then
+        APACHE_ROOT_CONF="$PORT_PREFIX/etc/apache2/httpd.conf"
+        APACHE_ROOT_CTL="$PORT_PREFIX/sbin/apachectl"
+    elif [[ -n "$BREW_PREFIX" ]]; then
+        APACHE_ROOT_CONF="$BREW_PREFIX/etc/httpd/httpd.conf"
+        APACHE_ROOT_CTL="$BREW_PREFIX/bin/apachectl"
+    fi
+
+    DOC_ROOT="$DEFAULT_DOC_ROOT"
+    [[ -r "$APACHE_ROOT_CONF" ]] || return 0
+    local root
+    root=$(website_root_config "$APACHE_ROOT_CONF") || return 0
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        case "$root" in
+            /var/www/html|/srv/http|"$BREW_PREFIX/var/www"|"$PORT_PREFIX/www/apache2/html") return 0 ;;
+        esac
+    fi
+    DOC_ROOT="$root"
+}
+
+# Read or rewrite the DocumentRoot and its matching Directory grant.
+website_root_config() {
+    PHPUP_NEW_ROOT="${2:-}" awk '
+        function path(value) {
+            sub(/^[[:space:]]+/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            sub(/^"/, "", value)
+            sub(/"$/, "", value)
+            if (value != "/") sub(/\/+$/, "", value)
+            return value
+        }
+        {
+            lines[NR] = $0
+            if (tolower($1) == "documentroot") {
+                root = $0
+                sub(/^[[:space:]]*[^[:space:]]+/, "", root)
+                root = path(root)
+                root_line = NR
+                roots++
+            }
+        }
+        END {
+            if (roots != 1 || substr(root, 1, 1) != "/") exit 1
+            destination = ENVIRON["PHPUP_NEW_ROOT"]
+            if (destination == "") {
+                print root
+                exit
+            }
+            for (i = 1; i <= NR; i++) {
+                line = lines[i]
+                if (tolower(line) ~ /^[[:space:]]*<directory[[:space:]].*>[[:space:]]*$/) {
+                    sub(/^[[:space:]]*<[^[:space:]]+/, "", line)
+                    sub(/>[[:space:]]*$/, "", line)
+                    directory = path(line)
+                    if (directory == root) {
+                        grants++
+                        grant_line = i
+                    } else if (directory == destination) {
+                        exit 1
+                    }
+                }
+            }
+            if (grants != 1) exit 1
+            for (i = grant_line + 1; i <= NR; i++) {
+                if (tolower(lines[i]) ~ /^[[:space:]]*<\/directory>[[:space:]]*$/) break
+                if (tolower(lines[i]) ~ /^[[:space:]]*allowoverride[[:space:]]+none[[:space:]]*$/) {
+                    sub(/[^[:space:]].*$/, "AllowOverride All", lines[i])
+                }
+            }
+            if (i > NR) exit 1
+            if (root != destination) {
+                match(lines[root_line], /^[[:space:]]*/)
+                lines[root_line] = substr(lines[root_line], 1, RLENGTH) "DocumentRoot \"" destination "\""
+                match(lines[grant_line], /^[[:space:]]*/)
+                lines[grant_line] = substr(lines[grant_line], 1, RLENGTH) "<Directory \"" destination "\">"
+            }
+            for (i = 1; i <= NR; i++) print lines[i]
+        }
+    ' "$1"
+}
+
+# Replace the file atomically, retaining its owner and permissions.
+replace_website_root_config() {
+    "$@" sh -c '
+        file=$1
+        stage=$(mktemp "$file.phpup.XXXXXXXX") || exit 1
+        trap '\''rm -f "$stage"'\'' EXIT
+        [ ! -L "$file" ] && cp -p "$file" "$stage" &&
+            cat > "$stage" && mv -f "$stage" "$file"
+    ' sh "$APACHE_ROOT_CONF"
+}
+
+apply_website_root() (
+    local destination="$1" work
+    local -a elevate=(sudo) reload=("$APACHE_ROOT_CTL" graceful)
+    [[ $CLI_JSON == 1 ]] && elevate=(sudo -n)
+    [[ $EUID == 0 ]] && elevate=()
+    [[ -n "$APACHE_ROOT_SERVICE" ]] && reload=(systemctl reload "$APACHE_ROOT_SERVICE")
+    work="$BASE_DIR/.website-root-change"
+    if ! (umask 077; mkdir "$work"); then
+        print_err "Could not acquire the website-root configuration lock: $work"
+        return 1
+    fi
+    trap 'rm -rf "$work"' EXIT
+
+    cp "$APACHE_ROOT_CONF" "$work/original" || return 1
+    if ! website_root_config "$work/original" "$destination" > "$work/updated"; then
+        print_err "Expected one DocumentRoot and one matching Directory block in $APACHE_ROOT_CONF."
+        return 1
+    fi
+    cmp -s "$work/original" "$APACHE_ROOT_CONF" || return 1
+    cmp -s "$work/original" "$work/updated" && return 0
+    replace_website_root_config "${elevate[@]}" < "$work/updated" || return 1
+    local reload_attempted=0
+    if "${elevate[@]}" "$APACHE_ROOT_CTL" configtest; then
+        is_service_running apache || return 0
+        reload_attempted=1
+        "${elevate[@]}" "${reload[@]}" && return 0
+    fi
+    if replace_website_root_config "${elevate[@]}" < "$work/original"; then
+        print_err "Apache rejected the change. Restored $APACHE_ROOT_CONF."
+        if [[ $reload_attempted == 1 ]] && ! "${elevate[@]}" "${reload[@]}"; then
+            print_err "Could not reload Apache with the restored configuration."
+        fi
+    else
+        trap - EXIT
+        print_err "Could not restore $APACHE_ROOT_CONF. Original configuration: $work/original"
+    fi
+    return 1
+)
+
+cmd_cli_website_root() {
+    local code=ok message="" destination="$CLI_PATH"
+    CLI_EXIT=0
+    if [[ $CLI_DRY == 1 ]]; then
+        CLI_EXIT=2; code=unsupported_flag
+        message="The website-root command accepts --path, --json and --quiet."
+    elif [[ $CLI_PATH_SET == 1 ]]; then
+        if [[ "$destination" == /* && "$destination" != *[[:cntrl:]]* ]]; then
+            destination=$(cd -P -- "$destination" 2>/dev/null && printf '%s.' "$PWD") || destination=""
+            destination="${destination%.}"
+        fi
+        case "$destination" in
+            /|*\"*|*\\*|*'$'*|*'*'*|*'?'*|*'['*|*[[:cntrl:]]*) destination="" ;;
+        esac
+        if [[ "$destination" != /* || ! -d "$destination" ]]; then
+            CLI_EXIT=2; code=invalid_path
+            message="Pass an existing absolute website directory with --path."
+        elif [[ ! -f "$CONFIG_FILE" || ! -r "$APACHE_ROOT_CONF" ]]; then
+            CLI_EXIT=3; code=not_installed
+            message="Install the phpup stack before changing its website root."
+        elif ! switch_elevation_ok; then
+            CLI_EXIT=4; code=elevation_required
+            message="Administrator privileges are required to configure Apache."
+        elif apply_website_root "$destination"; then
+            DOC_ROOT="$destination"
+        else
+            CLI_EXIT=1; code=configuration_failed
+            message="Could not set the Apache website root."
+        fi
+    fi
+    if [[ $CLI_JSON == 1 ]]; then
+        printf '{"schema":1,"ok":%s,"code":%s,"path":%s,"message":%s}\n' \
+            "$(jbool "$((CLI_EXIT == 0))")" "$(jstr "$code")" "$(jstr "$DOC_ROOT")" "$(jstr "$message")" >&3
+    elif [[ $CLI_EXIT != 0 ]]; then
+        print_err "$message"
+    elif [[ $CLI_QUIET == 0 ]]; then
+        printf '%s\n' "$DOC_ROOT" >&3
+    fi
+}
+
+cmd_dashboard_website_root() {
+    local CLI_PATH CLI_PATH_SET=1
+    printf 'Current website root: %s\n' "$DOC_ROOT"
+    read -r -p 'New absolute path (Enter to cancel): ' CLI_PATH || return
+    [[ -n "$CLI_PATH" ]] || return 0
+    cmd_cli_website_root 3>&1
+    read -r -p 'Press Enter to return to the dashboard...'
+}
+
 cmd_cli_usage() {
     [[ $CLI_QUIET == 1 ]] && { CLI_EXIT=0; return; }
     cat >&3 <<'USAGE'
@@ -6733,6 +6960,8 @@ Usage:
   phpup.sh switch [--to <target>] [--path <dir>] [--dry-run] [--list] [--add] [--json]
                                       hand ports 80/3306 to a foreign stack (XAMPP) or back;
                                       --add --path <dir> registers one without switching
+  phpup.sh website-root [--path <dir>] [--json]
+                                      show or change the directory served by Apache
   phpup.sh version                    print version
   phpup.sh help                       this text
 
@@ -7283,6 +7512,8 @@ parse_args() {
         case "$1" in
             status|start|stop|restart|switch|backup|restore|version|help)
                 CLI_VERB="$1"; CLI_MODE=1 ;;
+            website-root)
+                CLI_VERB="$1"; CLI_MODE=1 ;;
             --json|-Json|json) CLI_JSON=1 ;;
             --fast|-Fast|fast) CLI_FAST=1 ;;
             --quiet|-Quiet|quiet) CLI_QUIET=1 ;;
@@ -7302,8 +7533,8 @@ parse_args() {
             --add|-Add) CLI_ADD=1 ;;
             --remove|-Remove) CLI_REMOVE=1 ;;
             --to=*) CLI_TO="${1#*=}" ;;
-            --path|-Path) shift; CLI_PATH="${1:-}" ;;
-            --path=*) CLI_PATH="${1#*=}" ;;
+            --path|-Path) shift; CLI_PATH_SET=1; CLI_PATH="${1:-}" ;;
+            --path=*) CLI_PATH_SET=1; CLI_PATH="${1#*=}" ;;
             --dry-run|-DryRun) CLI_DRY=1 ;;
             --list|-List) CLI_LIST=1 ;;
             *)
@@ -7329,6 +7560,7 @@ run_cli() {
         switch)  cmd_cli_switch ;;
         backup)  cmd_cli_backup ;;
         restore) cmd_cli_restore ;;
+        website-root) cmd_cli_website_root ;;
         *)
             [[ $CLI_EXIT == 2 ]] || printf 'Unknown command: %s\n' "$CLI_VERB" >&2
             [[ $CLI_QUIET == 0 ]] && printf "Run 'phpup.sh help' for usage.\n" >&2
@@ -7353,6 +7585,7 @@ init_stack_env() {
     [[ $CLI_MODE == 0 ]] && intel_brew_notice
     migrate_config
     load_config
+    refresh_website_root
     detect_all
 }
 
@@ -7380,6 +7613,7 @@ main() {
         # (external changes — e.g. a fu switch in another terminal — can't
         # leave the Web Stack row stale)
         detect_all
+        refresh_website_root
         show_dashboard
 
         printf "${BOLD}==> Enter command:${RESET} "
@@ -7441,6 +7675,9 @@ main() {
             [bB]|[bB]ackup)
                 cmd_backup
                 detect_all
+                ;;
+            [wW]|[wW]ebsite-root)
+                cmd_dashboard_website_root
                 ;;
             [dD]|[dD]elete)
                 cmd_delete

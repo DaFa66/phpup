@@ -179,6 +179,7 @@ Every verb accepts flags, so a GUI, tray app or CI job can drive phpup without t
 phpup status [--json] [--fast] [--watch N] [--quiet]
 phpup start|stop|restart [--json] [--quiet]
 phpup backup [--json] [--quiet]
+phpup website-root [--path <dir>] [--json]
 phpup switch [--to <stack>] [--add --path <dir>] [--list] [--dry-run] [--json]
 phpup version
 phpup help
@@ -200,6 +201,23 @@ non-interactive modes. `switch` is implemented now: released on both platforms i
 and `backup` alongside it.
 The full contract — schema, stream rules, semantics — is in
 [`docs/CLI.md`](docs/CLI.md).
+
+### Choosing your website directory
+
+On macOS and Linux, press `W` in the dashboard or run these commands
+against an installed phpup stack:
+
+```bash
+phpup website-root
+phpup website-root --path "$HOME/Projects/My Site/public"
+phpup website-root --path "$HOME/phpup/www"
+```
+
+The first command shows the current directory. The second serves the example
+project at http://localhost/ and the third restores the default. Use an existing
+directory that Apache can read, with parent directories it can traverse. phpup
+saves the choice in Apache's configuration and reloads Apache if it's running.
+Your website files stay where they are.
 
 ### Handing the ports to XAMPP and back
 
