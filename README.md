@@ -41,8 +41,16 @@ irm https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup-boot.ps1 | iex
 
 ### Linux
 
+**Debian / Ubuntu (apt):**
+
 ```bash
 if ! command -v curl &> /dev/null; then sudo apt install -y curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
+```
+
+**Arch Linux / Omarchy (pacman):**
+
+```bash
+if ! command -v curl &> /dev/null; then sudo pacman -S --needed --noconfirm curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
 ```
 
 After launching, press **I** to install. On subsequent runs the script remembers your setup and goes straight to the dashboard.
@@ -53,7 +61,7 @@ After launching, press **I** to install. On subsequent runs the script remembers
 | -------- | ------------------------------ | ------------------------------------------------------------------- | --------- | ---------------------------------- |
 | Windows  | x64 (+ ARM64 via emulation)    | Direct binary downloads                                             | ✅ Stable | [docs/WINDOWS.md](docs/WINDOWS.md) |
 | macOS    | x86_64 + arm64                 | [Homebrew](https://brew.sh) / [MacPorts](https://www.macports.org/) | ✅ Stable | [docs/MACOS.md](docs/MACOS.md)     |
-| Linux    | x86_64 + arm64                 | apt (Debian/Ubuntu/WSL2)                                            | ✅ Stable | [docs/LINUX.md](docs/LINUX.md)     |
+| Linux    | x86_64 + arm64                 | apt (Debian/Ubuntu/WSL2) / pacman (Arch/Omarchy)                    | ✅ Stable | [docs/LINUX.md](docs/LINUX.md)     |
 
 ## Special mention on macOS backends for Apple silicon and Intel Macs
 
@@ -221,8 +229,8 @@ phpup doesn't hardcode version numbers. Every install and update dynamically res
 
 | Component      | Source                                                                                     | Method                                                          |
 | -------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| **Apache**     | [Apache Lounge](https://www.apachelounge.com/download/) / apt / brew / port                | Windows: scrapes download page. Mac/Linux: package manager      |
-| **PHP**        | [windows.php.net](https://windows.php.net) / [ondrej](https://deb.sury.org/) / brew / port | Windows: queries `releases.json`. Mac/Linux: package manager    |
+| **Apache**     | [Apache Lounge](https://www.apachelounge.com/download/) / apt / pacman / brew / port                | Windows: scrapes download page. Mac/Linux: package manager      |
+| **PHP**        | [windows.php.net](https://windows.php.net) / [ondrej](https://deb.sury.org/) / Arch repos / brew / port | Windows: queries `releases.json`. Mac/Linux: package manager    |
 | **MariaDB**    | [mariadb.org](https://mariadb.org)                                                         | REST API, sorts by support policy (Rolling > LTS), then version |
 | **phpMyAdmin** | [phpmyadmin.net](https://www.phpmyadmin.net)                                               | Latest stable release                                           |
 
