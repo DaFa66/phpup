@@ -14,7 +14,8 @@ REMOTE_URL='https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh'
 # Runtime version (the script is usually streamed, so no file to grep).
 PHPUP_VERSION="1.3.5"
 BASE_DIR="${HOME}/phpup"
-DOC_ROOT="${BASE_DIR}/www"
+DEFAULT_DOC_ROOT="${BASE_DIR}/www"
+DOC_ROOT="$DEFAULT_DOC_ROOT"
 LOGS_DIR="${BASE_DIR}/logs"
 # PHP session store: kept inside the stack, out of the system temp directory
 # that every PHP process on the host shares.
@@ -51,24 +52,49 @@ if [[ "${OS_TYPE}" == "darwin"* ]]; then
     SHELL_PROFILE="${HOME}/.zshrc"
     HTTPD_USER="_www"
     USE_APT=0
+    USE_PACMAN=0
+    IS_OMARCHY=0
 elif [[ "${OS_TYPE}" == "linux-gnu"* ]]; then
     OS_NAME="Linux"
-    if command -v lsb_release &>/dev/null; then
+    OS_ID=""
+    OS_ID_LIKE=""
+    IS_OMARCHY=0
+    if [[ -f /etc/os-release ]]; then
+        OS_ID=$(grep '^ID=' /etc/os-release | head -1 | cut -d= -f2 | tr -d '"' | tr '[:upper:]' '[:lower:]')
+        OS_ID_LIKE=$(grep '^ID_LIKE=' /etc/os-release | head -1 | cut -d= -f2 | tr -d '"' | tr '[:upper:]' '[:lower:]')
+    fi
+    if [[ "$OS_ID" == "omarchy" || -x /usr/share/omarchy/bin/omarchy ]]; then
+        IS_OMARCHY=1
+    fi
+    if [[ $IS_OMARCHY == 0 ]] && command -v lsb_release &>/dev/null; then
         OS_VERSION=$(lsb_release -rs 2>/dev/null || echo "unknown")
         OS_DISTRO=$(lsb_release -is 2>/dev/null || echo "Linux")
     elif [[ -f /etc/os-release ]]; then
-        # lsb_release not installed on minimal Debian — parse os-release instead
-        OS_DISTRO=$(grep '^ID=' /etc/os-release | cut -d= -f2 | tr -d '"' | sed 's/.*/\u&/')
-        OS_VERSION=$(grep '^VERSION_ID=' /etc/os-release | cut -d= -f2 | tr -d '"')
+        # lsb_release not installed on minimal Debian / Arch / Omarchy — parse os-release instead
+        OS_DISTRO=$(grep '^ID=' /etc/os-release | head -1 | cut -d= -f2 | tr -d '"' | sed 's/.*/\u&/')
+        OS_VERSION=$(grep '^VERSION_ID=' /etc/os-release | head -1 | cut -d= -f2 | tr -d '"')
         [[ -z "$OS_DISTRO" ]] && OS_DISTRO="Linux"
-        [[ -z "$OS_VERSION" ]] && OS_VERSION="unknown"
+        if [[ -z "$OS_VERSION" ]]; then
+            if [[ "$OS_ID" == "arch" || "$OS_ID_LIKE" == *"arch"* ]]; then
+                OS_VERSION="rolling"
+            else
+                OS_VERSION="unknown"
+            fi
+        fi
     else
         OS_VERSION="unknown"
         OS_DISTRO="Linux"
     fi
     SHELL_PROFILE="${HOME}/.bashrc"
-    HTTPD_USER="www-data"
-    USE_APT=1
+    if command -v pacman &>/dev/null && { ! command -v apt-get &>/dev/null || [[ "$OS_ID" == "arch" || "$OS_ID" == "omarchy" || "$OS_ID_LIKE" == *"arch"* ]]; }; then
+        HTTPD_USER="http"
+        USE_APT=0
+        USE_PACMAN=1
+    else
+        HTTPD_USER="www-data"
+        USE_APT=1
+        USE_PACMAN=0
+    fi
 else
     OS_NAME="Unknown"
     OS_DISTRO="Unknown"
@@ -76,15 +102,17 @@ else
     SHELL_PROFILE="${HOME}/.bashrc"
     HTTPD_USER="www-data"
     USE_APT=0
+    USE_PACMAN=0
+    IS_OMARCHY=0
 fi
 
 # ---- Homebrew Detection -------------------------------------
 HOMEBREW=0
 BREW_PREFIX=""
-# Skip the probe on Linux: apt is the backend there, brew is irrelevant, and
+# Skip the probe on Linux: apt/pacman is the backend there, brew is irrelevant, and
 # `brew --version` measured ~420ms per invocation in WSL — paid by the
 # dashboard and by every CLI poll.
-if [[ $USE_APT == 0 ]] && brew --version &>/dev/null; then
+if [[ $USE_APT == 0 && $USE_PACMAN == 0 ]] && brew --version &>/dev/null; then
     HOMEBREW=1
     BREW_PREFIX=$(brew --prefix)
 fi
@@ -187,6 +215,7 @@ save_config() {
 
     local pkg_mgr="brew"
     [[ $USE_APT == 1 ]] && pkg_mgr="apt"
+    [[ ${USE_PACMAN:-0} == 1 ]] && pkg_mgr="pacman"
     [[ $USE_PORTS == 1 ]] && pkg_mgr="port"
 
     cat > "$CONFIG_FILE" << EOF
@@ -219,6 +248,11 @@ clear_config() {
 }
 
 # ---- Component Detection ------------------------------------
+pacman_pkg_version() {
+    # Upstream version of an installed pacman package (strip epoch and pkgrel)
+    pacman -Q "$1" 2>/dev/null | awk '{print $2}' | sed 's/^[0-9]*://; s/-.*//'
+}
+
 detect_apache() {
     if [[ $USE_APT == 1 ]]; then
         # ^ii = installed. rc (removed, config kept) must NOT count as installed —
@@ -226,6 +260,14 @@ detect_apache() {
         if dpkg -l apache2 2>/dev/null | grep -q '^ii'; then
             APACHE=1
             APACHE_VERSION=$(dpkg -s apache2 2>/dev/null | grep '^Version:' | awk '{print $2}' | cut -d- -f1)
+        else
+            APACHE=0
+            APACHE_VERSION=""
+        fi
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        if pacman -Q apache &>/dev/null; then
+            APACHE=1
+            APACHE_VERSION=$(pacman_pkg_version apache)
         else
             APACHE=0
             APACHE_VERSION=""
@@ -252,6 +294,17 @@ detect_mariadb() {
         if dpkg -l mariadb-server 2>/dev/null | grep -q '^ii'; then
             MARIADB=1
             MARIADB_VERSION=$(dpkg -s mariadb-server 2>/dev/null | grep '^Version:' | awk '{print $2}' | cut -d- -f1 | cut -d: -f2 | sed 's/+maria~.*//')
+        else
+            MARIADB=0
+            MARIADB_VERSION=""
+        fi
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        if pacman -Q mariadb &>/dev/null; then
+            MARIADB=1
+            MARIADB_VERSION=$(pacman_pkg_version mariadb)
+        elif pacman -Q mariadb-lts &>/dev/null; then
+            MARIADB=1
+            MARIADB_VERSION=$(pacman_pkg_version mariadb-lts)
         else
             MARIADB=0
             MARIADB_VERSION=""
@@ -411,6 +464,7 @@ brew_outdated_lines() {
 }
 
 APT_PHP_BIN_CACHE=""
+PACMAN_PHP_BIN_CACHE=""
 
 apt_php_bin() {
     # The system PHP binary phpup manages on apt (update-alternatives).
@@ -432,6 +486,87 @@ apt_php_bin() {
     fi
 }
 
+pacman_php_slot() {
+    # Active PHP package slot on Arch/Omarchy: "php" (current) or "php-legacy".
+    # Resolved from Apache's managed FPM conf, then our /usr/local/bin/php shim,
+    # then an enabled FPM unit, then installed packages.
+    local conf
+    conf=$(apache_fpm_conf)
+    if [[ -f "$conf" ]]; then
+        if grep -q 'php-fpm-legacy/php-fpm\.sock' "$conf" 2>/dev/null; then
+            echo "php-legacy"; return 0
+        elif grep -q 'php-fpm/php-fpm\.sock' "$conf" 2>/dev/null; then
+            echo "php"; return 0
+        fi
+    fi
+    if [[ -L /usr/local/bin/php ]]; then
+        local target
+        target=$(readlink -f /usr/local/bin/php 2>/dev/null || true)
+        case "$target" in
+            */php-legacy) echo "php-legacy"; return 0 ;;
+            */php)        echo "php"; return 0 ;;
+        esac
+    fi
+    if systemctl is-enabled php-fpm 2>/dev/null | grep -q enabled; then
+        echo "php"; return 0
+    elif systemctl is-enabled php-fpm-legacy 2>/dev/null | grep -q enabled; then
+        echo "php-legacy"; return 0
+    fi
+    if pacman -Q php &>/dev/null; then
+        echo "php"; return 0
+    elif pacman -Q php-legacy &>/dev/null; then
+        echo "php-legacy"; return 0
+    fi
+    return 1
+}
+
+pacman_php_bin() {
+    # The system PHP binary phpup manages on Arch/Omarchy. Never bare `php` from
+    # PATH: Omarchy's mise shims (~/.local/share/mise/shims/php) sit ahead of
+    # /usr/bin and would otherwise shadow or fake a pacman-managed PHP stack.
+    if [[ -n "$PACMAN_PHP_BIN_CACHE" && -x "$PACMAN_PHP_BIN_CACHE" ]]; then
+        echo "$PACMAN_PHP_BIN_CACHE"
+        return
+    fi
+    local slot bin=""
+    slot=$(pacman_php_slot || true)
+    case "$slot" in
+        php-legacy) [[ -x /usr/bin/php-legacy ]] && bin="/usr/bin/php-legacy" ;;
+        php)        [[ -x /usr/bin/php ]] && bin="/usr/bin/php" ;;
+    esac
+    if [[ -z "$bin" ]]; then
+        if [[ -x /usr/bin/php ]] && pacman -Qo /usr/bin/php &>/dev/null; then
+            bin="/usr/bin/php"
+        elif [[ -x /usr/bin/php-legacy ]] && pacman -Qo /usr/bin/php-legacy &>/dev/null; then
+            bin="/usr/bin/php-legacy"
+        fi
+    fi
+    if [[ -n "$bin" && -x "$bin" ]]; then
+        PACMAN_PHP_BIN_CACHE="$bin"
+        echo "$bin"
+    fi
+}
+
+pacman_set_cli_slot() {
+    # Point /usr/local/bin/php (ahead of /usr/bin on Arch/Omarchy) when switching
+    # to php-legacy; remove our override when switching back to the default `php`
+    # package so pacman's /usr/bin/php is never modified directly.
+    local slot="$1"
+    if [[ "$slot" == "php-legacy" ]]; then
+        sudo mkdir -p /usr/local/bin 2>/dev/null || true
+        sudo ln -sfn /usr/bin/php-legacy /usr/local/bin/php
+    else
+        if [[ -L /usr/local/bin/php ]]; then
+            local target
+            target=$(readlink -f /usr/local/bin/php 2>/dev/null || true)
+            if [[ "$target" == "/usr/bin/php-legacy" || "$target" == "/usr/bin/php" ]]; then
+                sudo rm -f /usr/local/bin/php 2>/dev/null || true
+            fi
+        fi
+    fi
+    PACMAN_PHP_BIN_CACHE=""
+}
+
 # The PHP binary belonging to THIS stack — the one phpup configures, serves and
 # reports. Never bare `php` from PATH: another stack earlier on PATH (MacPorts
 # /opt/local/bin, getphp, a stale MAMP entry) answers for a stack phpup does not
@@ -443,6 +578,14 @@ stack_php_bin() {
     if [[ $USE_APT == 1 ]]; then
         local b
         b=$(apt_php_bin 2>/dev/null || true)
+        if [[ -n "$b" ]]; then
+            printf '%s' "$b"
+        else
+            command -v php 2>/dev/null
+        fi
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        local b
+        b=$(pacman_php_bin 2>/dev/null || true)
         if [[ -n "$b" ]]; then
             printf '%s' "$b"
         else
@@ -467,6 +610,19 @@ detect_php() {
             # Report the active version from the managed binary (versioned
             # installs have no php meta package)
             PHP_VERSION=$("$managed_bin" -r 'echo PHP_VERSION;' 2>/dev/null || dpkg -s php 2>/dev/null | grep '^Version:' | awk '{print $2}' | cut -d- -f1 | cut -d: -f2)
+        else
+            PHP=0
+            PHP_VERSION=""
+        fi
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        # Only a pacman-owned binary counts as the stack's PHP — Omarchy's mise
+        # PHP shims on PATH must not fake an installed or partial stack.
+        local managed_bin slot
+        managed_bin=$(pacman_php_bin 2>/dev/null || true)
+        if [[ -n "$managed_bin" ]] && pacman -Qo "$managed_bin" >/dev/null 2>&1; then
+            PHP=1
+            slot=$(pacman_php_slot || echo "php")
+            PHP_VERSION=$("$managed_bin" -r 'echo PHP_VERSION;' 2>/dev/null || pacman_pkg_version "$slot")
         else
             PHP=0
             PHP_VERSION=""
@@ -538,6 +694,17 @@ detect_phpmyadmin() {
             PHPMYADMIN=0
             PHPMYADMIN_VERSION=""
         fi
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        if [[ -f /usr/share/phpmyadmin/phpup-version.txt ]]; then
+            PHPMYADMIN=1
+            PHPMYADMIN_VERSION=$(cat /usr/share/phpmyadmin/phpup-version.txt)
+        elif pacman -Q phpmyadmin &>/dev/null; then
+            PHPMYADMIN=1
+            PHPMYADMIN_VERSION=$(pacman_pkg_version phpmyadmin)
+        else
+            PHPMYADMIN=0
+            PHPMYADMIN_VERSION=""
+        fi
     elif [[ $USE_PORTS == 1 ]]; then
         if [[ -f "${PMA_DIR}/phpup-version.txt" ]]; then
             PHPMYADMIN=1
@@ -571,6 +738,23 @@ is_service_running() {
                 local _fpm
                 _fpm=$(fpm_active_version || true)
                 [[ -n "$_fpm" ]] && systemctl is-active --quiet "php${_fpm}-fpm" 2>/dev/null && return 0 || return 1
+                ;;
+            *) return 1 ;;
+        esac
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        case "$svc" in
+            apache|httpd)
+                systemctl is-active --quiet httpd 2>/dev/null && return 0 || return 1
+                ;;
+            mariadb)
+                systemctl is-active --quiet mariadb 2>/dev/null && return 0 || return 1
+                ;;
+            php)
+                local _fpm _unit
+                _fpm=$(fpm_active_version || true)
+                [[ -n "$_fpm" ]] || return 1
+                _unit=$(fpm_unit_name "$_fpm")
+                systemctl is-active --quiet "$_unit" 2>/dev/null && return 0 || return 1
                 ;;
             *) return 1 ;;
         esac
@@ -609,27 +793,81 @@ is_service_running() {
 # PHP-FPM. Detected from Apache's own config, so a stack genuinely wired to
 # proxy_fcgi is still treated as FPM.
 php_via_apache() {
-    [[ $USE_APT == 1 ]] && return 1
+    [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]] && return 1
     [[ $USE_PORTS == 1 ]] && return 0
     local conf="${BREW_PREFIX}/etc/httpd/httpd.conf"
     [[ -f "$conf" ]] || return 1
     grep -qE "^[[:space:]]*LoadModule[[:space:]]+php[0-9]*_module" "$conf" 2>/dev/null
 }
 
-# ---- PHP-FPM Helpers (apt) ----------------------------------
-fpm_socket()        { echo "/run/php/php${1}-fpm.sock"; }
-apache_fpm_conf()   { echo "/etc/apache2/conf-available/phpup-php-fpm.conf"; }
+# ---- PHP-FPM Helpers (Linux: apt & pacman) ------------------
+fpm_socket() {
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        if [[ "$1" == "php-legacy" ]]; then
+            echo "/run/php-fpm-legacy/php-fpm.sock"
+        else
+            echo "/run/php-fpm/php-fpm.sock"
+        fi
+    else
+        echo "/run/php/php${1}-fpm.sock"
+    fi
+}
+
+fpm_unit_name() {
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        if [[ "$1" == "php-legacy" ]]; then
+            echo "php-fpm-legacy"
+        else
+            echo "php-fpm"
+        fi
+    else
+        echo "php${1}-fpm"
+    fi
+}
+
+apache_fpm_conf() {
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        echo "/etc/httpd/conf/conf.d/phpup-php-fpm.conf"
+    else
+        echo "/etc/apache2/conf-available/phpup-php-fpm.conf"
+    fi
+}
 
 fpm_versions_installed() {
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        # Installed Arch PHP-FPM slots: "php" (current) and/or "php-legacy"
+        pacman -Q php-fpm &>/dev/null && echo "php"
+        pacman -Q php-legacy-fpm &>/dev/null && echo "php-legacy"
+        return 0
+    fi
     # Installed PHP-FPM versions, e.g. "8.4 8.5" (excludes the php-fpm meta)
     dpkg -l 'php*-fpm' 2>/dev/null | awk '/^ii/{print $2}' | grep -E '^php[0-9]' | sed 's/^php\([0-9.]*\)-fpm$/\1/' | sort -V
 }
 
 fpm_active_version() {
-    # The FPM version phpup currently wires into Apache: the managed conf is the
-    # source of truth, then an enabled FPM service, then the highest installed.
+    # The FPM version/slot phpup currently wires into Apache: the managed conf is
+    # the source of truth, then an enabled FPM service, then the highest installed.
     local conf ver
     conf=$(apache_fpm_conf)
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        if [[ -f "$conf" ]]; then
+            if grep -q 'php-fpm-legacy/php-fpm\.sock' "$conf" 2>/dev/null; then
+                echo "php-legacy"; return 0
+            elif grep -q 'php-fpm/php-fpm\.sock' "$conf" 2>/dev/null; then
+                echo "php"; return 0
+            fi
+        fi
+        local slot
+        for slot in $(fpm_versions_installed); do
+            if systemctl is-enabled "$(fpm_unit_name "$slot")" 2>/dev/null | grep -q enabled; then
+                echo "$slot"; return 0
+            fi
+        done
+        for slot in $(fpm_versions_installed); do
+            echo "$slot"; return 0
+        done
+        return 1
+    fi
     if [[ -f "$conf" ]]; then
         ver=$(grep -oP 'php\K[0-9.]+(?=-fpm\.sock)' "$conf" 2>/dev/null | head -1)
         [[ -n "$ver" ]] && { echo "$ver"; return 0; }
@@ -643,14 +881,52 @@ fpm_active_version() {
     return 1
 }
 
+pacman_fpm_display_version() {
+    # Human-friendly version label for an Arch PHP-FPM slot (e.g. "8.5" or "8.3 legacy")
+    local slot="$1" ver=""
+    if [[ "$slot" == "php-legacy" ]]; then
+        ver=$(pacman_pkg_version php-legacy-fpm)
+        [[ -z "$ver" ]] && ver=$(pacman_pkg_version php-legacy)
+        [[ -n "$ver" ]] && printf '%s legacy' "${ver%.*}" || printf 'php-legacy'
+    else
+        ver=$(pacman_pkg_version php-fpm)
+        [[ -z "$ver" ]] && ver=$(pacman_pkg_version php)
+        [[ -n "$ver" ]] && printf '%s' "${ver%.*}" || printf 'php'
+    fi
+}
+
+write_systemd_dropin() {
+    # Write a phpup-managed systemd drop-in for $1 (unit name without .service).
+    # Arch/Omarchy units ship ProtectHome=on/true, which blocks serving ~/phpup/www
+    # and writing logs/sessions inside ~/phpup.
+    local unit="$1" body="$2"
+    local dir="/etc/systemd/system/${unit}.service.d"
+    sudo mkdir -p "$dir" 2>/dev/null || true
+    printf '%s\n' "$body" | sudo tee "${dir}/phpup.conf" > /dev/null
+    sudo systemctl daemon-reload 2>/dev/null || true
+}
+
 write_apache_fpm_conf() {
     # Regenerate the phpup-managed Apache PHP-FPM config for $1. Idempotent:
     # full rewrite each time; the first run keeps a .phpup.bak of the original.
     local version="$1" conf sock
     conf=$(apache_fpm_conf)
     sock=$(fpm_socket "$version")
+    sudo mkdir -p "$(dirname "$conf")" 2>/dev/null || true
     [[ -f "$conf" && ! -f "${conf}.phpup.bak" ]] && sudo cp "$conf" "${conf}.phpup.bak"
-    sudo tee "$conf" > /dev/null <<EOF
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        sudo tee "$conf" > /dev/null <<EOF
+# phpup — PHP-FPM integration (managed; regenerated on version switch)
+ProxyTimeout 300
+<FilesMatch "\.php$">
+    SetHandler "proxy:unix:${sock}|fcgi://localhost"
+</FilesMatch>
+<Proxy "fcgi://localhost/">
+    Require all granted
+</Proxy>
+EOF
+    else
+        sudo tee "$conf" > /dev/null <<EOF
 # phpup — PHP-FPM integration (managed; regenerated on version switch)
 <FilesMatch "\.php$">
     SetHandler "proxy:unix:${sock}|fcgi://localhost"
@@ -659,11 +935,22 @@ write_apache_fpm_conf() {
     Require all granted
 </Proxy>
 EOF
-    sudo a2enconf phpup-php-fpm 2>/dev/null || true
+        sudo a2enconf phpup-php-fpm 2>/dev/null || true
+    fi
 }
 
 enable_apache_fpm_modules() {
     # proxy + proxy_fcgi + setenvif — the modules FastCGI proxying needs
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        local conf="/etc/httpd/conf/httpd.conf"
+        [[ -f "$conf" ]] || return 0
+        sudo sed -i \
+            -e 's|^#LoadModule proxy_module modules/mod_proxy.so|LoadModule proxy_module modules/mod_proxy.so|' \
+            -e 's|^#LoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so|LoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so|' \
+            -e 's|^#LoadModule setenvif_module modules/mod_setenvif.so|LoadModule setenvif_module modules/mod_setenvif.so|' \
+            "$conf"
+        return 0
+    fi
     local mod
     for mod in proxy proxy_fcgi setenvif; do
         sudo a2enmod "$mod" 2>/dev/null || true
@@ -671,7 +958,15 @@ enable_apache_fpm_modules() {
 }
 
 disable_mod_php() {
-    # Disable any enabled mod_php module (php7.4/php8.5…) — FPM is the runtime now
+    # Disable any enabled mod_php module — FPM is the runtime now
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        local conf="/etc/httpd/conf/httpd.conf"
+        if [[ -f "$conf" ]] && grep -qE '^[[:space:]]*LoadModule[[:space:]]+php[0-9]*_module' "$conf" 2>/dev/null; then
+            sudo sed -i -E 's|^([[:space:]]*LoadModule[[:space:]]+php[0-9]*_module)|#\1|' "$conf"
+            print_ok "Disabled Apache mod_php in httpd.conf"
+        fi
+        return 0
+    fi
     local mod
     mod=$(a2query -m 2>/dev/null | awk '{print $1}' | grep '^php' | head -1)
     if [[ -n "$mod" ]]; then
@@ -690,16 +985,17 @@ wire_apache_fpm() {
     disable_mod_php
 }
 
-# Enable + start the given FPM version; disable + stop every other installed one.
+# Enable + start the given FPM version/slot; disable + stop every other installed one.
 set_fpm_active() {
-    local version="$1" installed="$2" v
+    local version="$1" installed="$2" v unit
     for v in $installed; do
+        unit=$(fpm_unit_name "$v")
         if [[ "$v" == "$version" ]]; then
-            sudo systemctl enable "php${v}-fpm" 2>/dev/null || true
-            sudo systemctl restart "php${v}-fpm" 2>/dev/null || true
+            sudo systemctl enable "$unit" 2>/dev/null || true
+            sudo systemctl restart "$unit" 2>/dev/null || true
         else
-            sudo systemctl disable "php${v}-fpm" 2>/dev/null || true
-            sudo systemctl stop "php${v}-fpm" 2>/dev/null || true
+            sudo systemctl disable "$unit" 2>/dev/null || true
+            sudo systemctl stop "$unit" 2>/dev/null || true
         fi
     done
 }
@@ -741,7 +1037,45 @@ switch_fpm_apt() {
     return 0
 }
 
+switch_fpm_pacman() {
+    # Switch the Apache PHP-FPM runtime on Arch/Omarchy to $1 ("php" or "php-legacy"),
+    # with rollback: on failure the previous FPM slot, Apache conf, and CLI link are restored.
+    local target="$1"
+    local prev conf conf_backup installed target_unit
+    prev=$(fpm_active_version || true)
+    conf=$(apache_fpm_conf)
+    installed=$(fpm_versions_installed)
+    target_unit=$(fpm_unit_name "$target")
+    [[ -f "$conf" ]] && conf_backup=$(cat "$conf")
+
+    set_fpm_active "$target" "$installed"
+
+    wire_apache_fpm "$target"
+    sudo systemctl reload httpd 2>/dev/null || sudo systemctl restart httpd 2>/dev/null || true
+
+    if ! systemctl is-active --quiet "$target_unit" 2>/dev/null; then
+        print_err "${target_unit} failed to start"
+        if [[ -n "$conf_backup" ]]; then
+            printf '%s\n' "$conf_backup" | sudo tee "$conf" > /dev/null
+        else
+            sudo rm -f "$conf" 2>/dev/null || true
+        fi
+        if [[ -n "$prev" ]]; then
+            print_warn "Restoring previous PHP-FPM (${prev})..."
+            set_fpm_active "$prev" "$installed"
+            pacman_set_cli_slot "$prev"
+        fi
+        sudo systemctl reload httpd 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
 verify_apache_php() {
+    if [[ $DOC_ROOT != "$DEFAULT_DOC_ROOT" ]]; then
+        printf 'skipped for custom website root\n'
+        return 0
+    fi
     # Version string Apache actually serves through PHP-FPM (phpinfo probe)
     local probe="${DOC_ROOT}/phpinfo.php"
     if [[ ! -f "$probe" ]]; then
@@ -802,7 +1136,7 @@ stack_kill() {
 }
 
 detect_all() {
-    if [[ $USE_APT == 0 ]] && [[ $HOMEBREW == 0 ]] && [[ $MACPORTS == 0 ]]; then
+    if [[ $USE_APT == 0 ]] && [[ ${USE_PACMAN:-0} == 0 ]] && [[ $HOMEBREW == 0 ]] && [[ $MACPORTS == 0 ]]; then
         return
     fi
     detect_apache
@@ -875,10 +1209,60 @@ summarize_apt_outdated() {
     '
 }
 
+# Collapse `checkupdates` / `pacman -Qu` output into compact per-family summary lines.
+# Raw lines look like:
+#   php 8.5.12-1 -> 8.5.13-1
+#   php-fpm 8.5.12-1 -> 8.5.13-1
+# Emits "<family>|<old>|<new>|<count>" per family (apache / mariadb / php / php-legacy / phpmyadmin),
+# versions stripped of epoch + pkgrel so only the upstream version shows.
+summarize_pacman_outdated() {
+    printf '%s\n' "$1" | awk '
+        {
+            pkg = $1
+            old = $2; sub(/-.*/, "", old); sub(/^[0-9]+:/, "", old)
+            new = $4; sub(/-.*/, "", new); sub(/^[0-9]+:/, "", new)
+            if (pkg == "apache")                   { fam = "apache" }
+            else if (pkg ~ /^mariadb/)             { fam = "mariadb" }
+            else if (pkg ~ /^php-legacy/)          { fam = "php-legacy" }
+            else if (pkg ~ /^php(-|$)/)            { fam = "php" }
+            else if (pkg == "phpmyadmin")          { fam = "phpmyadmin" }
+            else                                   { next }
+            if (!(fam in seen)) { seen[fam] = 1; order[++n] = fam; first_old[fam] = old; first_new[fam] = new }
+            count[fam]++
+        }
+        END { for (i = 1; i <= n; i++) { f = order[i]; printf "%s|%s|%s|%d\n", f, first_old[f], first_new[f], count[f] } }
+    '
+}
+
+# Full system upgrade on Arch/Omarchy (never run partial -Sy upgrades).
+# On Omarchy, delegate to omarchy-update-pacman when present so a systemd
+# upgrade runs in a PID 1 scope and cannot SIGKILL the transaction.
+pacman_sysupgrade() {
+    if [[ ${IS_OMARCHY:-0} == 1 ]] && command -v omarchy-update-pacman &>/dev/null; then
+        omarchy-update-pacman -Syu --noconfirm "$@"
+    else
+        sudo pacman -Syu --noconfirm "$@"
+    fi
+}
+
 # ---- Prerequisites Check ------------------------------------
 check_prerequisites() {
+    # Linux: pacman (Arch / Omarchy) prerequisites
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        local missing=() pkg
+        for pkg in base-devel procps-ng file git curl; do
+            if ! pacman -Q "$pkg" &>/dev/null; then
+                missing+=("$pkg")
+            fi
+        done
+        if [[ ${#missing[@]} -gt 0 ]]; then
+            printf "\n"
+            print_warn "Installing Arch/Omarchy prerequisites (${missing[*]})..."
+            sudo pacman -S --needed --noconfirm "${missing[@]}"
+            print_ok "Arch/Omarchy prerequisites installed"
+        fi
     # Linux: apt prerequisites
-    if [[ "${OS_TYPE}" == "linux-gnu"* ]]; then
+    elif [[ "${OS_TYPE}" == "linux-gnu"* ]]; then
         local need_apt=0
         for pkg in build-essential procps file git curl; do
             if ! dpkg -s "$pkg" &>/dev/null; then
@@ -1217,6 +1601,21 @@ manage_path() {
         return
     fi
 
+    # On Arch/Omarchy, binaries live in /usr/bin (with /usr/local/bin/php shim
+    # when php-legacy is active). Warn if Omarchy's mise PHP shim shadows it.
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        local path_php managed_php
+        path_php=$(command -v php 2>/dev/null || true)
+        managed_php=$(pacman_php_bin 2>/dev/null || true)
+        if [[ -n "$path_php" && -n "$managed_php" && "$path_php" == *"/mise/shims/"* ]]; then
+            print_note "PATH resolves 'php' to Omarchy's mise shim (${path_php}), which shadows phpup's ${managed_php}."
+            print_info "To use phpup's PHP in terminals: mise use -g --rm php  (or invoke ${managed_php} directly)"
+        else
+            print_ok "php and mariadb available via system PATH"
+        fi
+        return
+    fi
+
     # MacPorts backend — /opt/local must come BEFORE /usr/bin so the active
     # MacPorts php/mysql win over Apple's bundled binaries (e.g. /usr/bin/php
     # 7.3.x on Catalina). Two layers:
@@ -1303,6 +1702,9 @@ show_dashboard() {
     if [[ $USE_APT == 1 ]]; then
         printf "Architecture: ${CYAN}%s${RESET} | OS: ${CYAN}%s %s${RESET} | Package: ${CYAN}apt${RESET}\n" \
             "$ARCH" "$OS_DISTRO" "$OS_VERSION"
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        printf "Architecture: ${CYAN}%s${RESET} | OS: ${CYAN}%s %s${RESET} | Package: ${CYAN}pacman${RESET}\n" \
+            "$ARCH" "$OS_DISTRO" "$OS_VERSION"
     elif [[ $USE_PORTS == 1 ]]; then
         printf "Architecture: ${CYAN}%s${RESET} | OS: ${CYAN}%s %s${RESET} | Package: ${CYAN}port${RESET}\n" \
             "$ARCH" "$OS_NAME" "$OS_VERSION"
@@ -1384,15 +1786,21 @@ show_dashboard() {
             # mod_php runs inside Apache, so it shares Apache's state
             is_service_running php && printf "${GREEN}Running${RESET}\n" || printf "${RED}Stopped${RESET}\n"
         else
-            local fpm_ver
+            local fpm_ver fpm_unit fpm_label
             fpm_ver=$(fpm_active_version || true)
             if [[ -n "$fpm_ver" ]]; then
-                if systemctl is-active --quiet "php${fpm_ver}-fpm" 2>/dev/null; then
-                    printf "${GREEN}Running${RESET} (%s)\n" "$fpm_ver"
+                fpm_unit=$(fpm_unit_name "$fpm_ver")
+                if [[ ${USE_PACMAN:-0} == 1 ]]; then
+                    fpm_label=$(pacman_fpm_display_version "$fpm_ver")
                 else
-                    printf "${RED}Stopped${RESET} (%s)\n" "$fpm_ver"
+                    fpm_label="$fpm_ver"
                 fi
-            elif dpkg -l 'php*-fpm' 2>/dev/null | grep -q '^ii'; then
+                if systemctl is-active --quiet "$fpm_unit" 2>/dev/null; then
+                    printf "${GREEN}Running${RESET} (%s)\n" "$fpm_label"
+                else
+                    printf "${RED}Stopped${RESET} (%s)\n" "$fpm_label"
+                fi
+            elif [[ -n "$(fpm_versions_installed)" ]]; then
                 printf "${RED}FPM installed — none active${RESET}\n"
             else
                 printf "${RED}Not installed${RESET}\n"
@@ -1409,7 +1817,7 @@ show_dashboard() {
         printf "${BOLD}Quick Info:${RESET}\n"
         printf "~~~~~~~~~~~\n"
         printf "Where to put website files?  ${CYAN}%s${RESET}\n" "$DOC_ROOT"
-        printf "How to test your PHP setup?  ${CYAN}http://localhost/phpinfo.php${RESET}\n"
+        [[ $DOC_ROOT != "$DEFAULT_DOC_ROOT" ]] || printf "How to test your PHP setup?  ${CYAN}http://localhost/phpinfo.php${RESET}\n"
         printf "Where to access phpMyAdmin?  ${CYAN}http://localhost/phpmyadmin${RESET}\n"
         printf "How to log into phpMyAdmin?  ${CYAN}Username: root | Password: [blank]${RESET}\n"
         printf "\n"
@@ -1436,6 +1844,7 @@ show_dashboard() {
         printf "${CYAN}${UNDERLINE}R${RESET}${CYAN}estart${RESET}  Restart all services.\n"
         printf "${CYAN}${UNDERLINE}S${RESET}${CYAN}tart${RESET}    Start / Stop services.\n"
         printf "${CYAN}${UNDERLINE}B${RESET}${CYAN}ackup${RESET}   Back up all databases and users to an SQL file.\n"
+        printf "${CYAN}${UNDERLINE}W${RESET}${CYAN}ebsite-root${RESET}  Change the directory Apache serves.\n"
         printf "${CYAN}${UNDERLINE}D${RESET}${CYAN}elete${RESET}   Delete the web stack.\n"
     fi
     printf "${CYAN}${UNDERLINE}Q${RESET}${CYAN}uit${RESET}     Quit this application.\n"
@@ -1462,6 +1871,11 @@ port_owner_active() {
     if [[ $USE_APT == 1 ]]; then
         case "$port" in
             80)   systemctl is-active --quiet apache2 2>/dev/null && return 0 ;;
+            3306) systemctl is-active --quiet mariadb 2>/dev/null && return 0 ;;
+        esac
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        case "$port" in
+            80)   systemctl is-active --quiet httpd 2>/dev/null && return 0 ;;
             3306) systemctl is-active --quiet mariadb 2>/dev/null && return 0 ;;
         esac
     else
@@ -1593,6 +2007,34 @@ start_services() {
                 fi
             fi
         fi
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        if [[ $APACHE == 1 ]]; then
+            sudo systemctl start httpd 2>/dev/null || true
+            if ! systemctl is-active --quiet httpd; then
+                print_err "Apache failed to start — check: journalctl -u httpd -n 30"
+                start_failed=1
+            fi
+        fi
+        if [[ $MARIADB == 1 ]]; then
+            sudo systemctl start mariadb 2>/dev/null || true
+            if ! systemctl is-active --quiet mariadb; then
+                print_err "MariaDB failed to start — check: journalctl -u mariadb -n 30"
+                start_failed=1
+            fi
+        fi
+        # Start only the ACTIVE FPM slot — the other stays stopped
+        if [[ $PHP == 1 ]]; then
+            local fpm_ver fpm_unit
+            fpm_ver=$(fpm_active_version || true)
+            if [[ -n "$fpm_ver" ]]; then
+                fpm_unit=$(fpm_unit_name "$fpm_ver")
+                sudo systemctl start "$fpm_unit" 2>/dev/null || true
+                if ! systemctl is-active --quiet "$fpm_unit"; then
+                    print_err "PHP-FPM (${fpm_unit}) failed to start — check: journalctl -u ${fpm_unit} -n 30"
+                    start_failed=1
+                fi
+            fi
+        fi
     elif [[ $USE_PORTS == 1 ]]; then
         if [[ $APACHE == 1 ]]; then
             sudo "${PORT_PREFIX}/bin/port" load apache2 >/dev/null 2>&1
@@ -1696,6 +2138,15 @@ stop_services() {
                 sudo systemctl stop "php${_f}-fpm" 2>/dev/null || true
             done
         fi
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        [[ $APACHE == 1 ]] && sudo systemctl stop httpd 2>/dev/null || true
+        [[ $MARIADB == 1 ]] && sudo systemctl stop mariadb 2>/dev/null || true
+        if [[ $PHP == 1 ]]; then
+            local _f
+            for _f in $(fpm_versions_installed); do
+                sudo systemctl stop "$(fpm_unit_name "$_f")" 2>/dev/null || true
+            done
+        fi
     elif [[ $USE_PORTS == 1 ]]; then
         [[ $APACHE == 1 ]] && sudo "${PORT_PREFIX}/bin/port" unload apache2 >/dev/null 2>&1 || true
         [[ $MARIADB == 1 ]] && sudo "${PORT_PREFIX}/bin/port" unload "${MARIADB_PORT}-server" >/dev/null 2>&1 || true
@@ -1755,7 +2206,7 @@ restart_services() {
     # start phase own Apache. Ports genuinely needs its unload, and apt starts
     # with `systemctl start`, so neither of those is skipped.
     SKIP_APACHE_STOP=0
-    [[ $USE_APT == 0 && $USE_PORTS == 0 ]] && SKIP_APACHE_STOP=1
+    [[ $USE_APT == 0 && ${USE_PACMAN:-0} == 0 && $USE_PORTS == 0 ]] && SKIP_APACHE_STOP=1
     stop_services
     SKIP_APACHE_STOP=0
     start_services || print_warn "Services did not start — see the messages above"
@@ -1784,6 +2235,10 @@ configure_apache() {
         configure_apache_apt
         return
     fi
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        configure_apache_pacman
+        return
+    fi
     if [[ $USE_PORTS == 1 ]]; then
         configure_apache_ports
         return
@@ -1809,8 +2264,10 @@ configure_apache() {
     sed -i.bak "s/#ServerName www.example.com:8080/ServerName localhost:80/g" "$conf"
     print_ok "Set ServerName to localhost:80"
 
-    sed -i.bak "s@${BREW_PREFIX}/var/www@$DOC_ROOT@g" "$conf"
-    print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sed -i.bak "s@${BREW_PREFIX}/var/www@$DOC_ROOT@g" "$conf"
+        print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    fi
 
     sed -i.bak "s@${BREW_PREFIX}/var/log/httpd/error_log@${LOGS_DIR}/apache_error.log@g" "$conf"
     sed -i.bak "s@${BREW_PREFIX}/var/log/httpd/access_log@${LOGS_DIR}/apache_access.log@g" "$conf"
@@ -1879,8 +2336,10 @@ PMAALIAS
     print_ok "Created phpMyAdmin alias"
 
     # Ensure www directory is writable by both user and Apache
-    sudo sh -c "chgrp -R _www '$DOC_ROOT' && chmod -R 775 '$DOC_ROOT'" 2>/dev/null || chgrp -R _www "$DOC_ROOT" && chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
-    print_ok "Set ${DOC_ROOT} group to _www (775)"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo sh -c "chgrp -R _www '$DOC_ROOT' && chmod -R 775 '$DOC_ROOT'" 2>/dev/null || chgrp -R _www "$DOC_ROOT" && chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+        print_ok "Set ${DOC_ROOT} group to _www (775)"
+    fi
 
     # Clean up sed backup files
     rm -f "${conf}.bak"
@@ -1902,13 +2361,16 @@ configure_apache_apt() {
             sudo cp "$site_conf" "${site_conf}.phpup.bak"
         fi
 
-        sudo sed -i "s@DocumentRoot /var/www/html@DocumentRoot ${DOC_ROOT}@" "$site_conf"
-        print_ok "Set DocumentRoot to ${DOC_ROOT}"
+        if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+            sudo sed -i "s@DocumentRoot /var/www/html@DocumentRoot ${DOC_ROOT}@" "$site_conf"
+            print_ok "Set DocumentRoot to ${DOC_ROOT}"
 
-        # Add Directory grant for new doc root (default Apache policy denies non-/var/www paths)
-        if ! grep -q "<Directory ${DOC_ROOT}>" "$site_conf"; then
-            sudo sed -i "s|</VirtualHost>|\t<Directory ${DOC_ROOT}>\n\t\tOptions Indexes FollowSymLinks\n\t\tAllowOverride All\n\t\tRequire all granted\n\t</Directory>\n\n</VirtualHost>|" "$site_conf"
-            print_ok "Added Directory grant for ${DOC_ROOT}"
+            # Add Directory grant for new doc root (default Apache policy denies non-/var/www paths)
+            if ! grep -Fq "<Directory ${DOC_ROOT}>" "$site_conf" &&
+                ! grep -Fq "<Directory \"${DOC_ROOT}\">" "$site_conf"; then
+                sudo sed -i "s|</VirtualHost>|\t<Directory ${DOC_ROOT}>\n\t\tOptions Indexes FollowSymLinks\n\t\tAllowOverride All\n\t\tRequire all granted\n\t</Directory>\n\n</VirtualHost>|" "$site_conf"
+                print_ok "Added Directory grant for ${DOC_ROOT}"
+            fi
         fi
 
         # AllowOverride All for .htaccess
@@ -1932,9 +2394,11 @@ configure_apache_apt() {
     fi
 
     # Ensure www directory is writable by both user and Apache
-    sudo chgrp -R www-data "$DOC_ROOT" 2>/dev/null || true
-    sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
-    print_ok "Set ${DOC_ROOT} group to www-data (775)"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo chgrp -R www-data "$DOC_ROOT" 2>/dev/null || true
+        sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+        print_ok "Set ${DOC_ROOT} group to www-data (775)"
+    fi
 
     # Ensure Apache can traverse the home directory (default 700 blocks www-data)
     chmod o+x "$HOME" 2>/dev/null || true
@@ -1952,6 +2416,103 @@ configure_apache_apt() {
     print_ok "Apache configured"
 }
 
+# ---- Apache Configuration (pacman — Arch / Omarchy) ---------
+configure_apache_pacman() {
+    local conf="/etc/httpd/conf/httpd.conf"
+
+    if [[ ! -f "$conf" ]]; then
+        print_err "Apache config not found: $conf"
+        return 1
+    fi
+
+    print_info "Configuring Apache (pacman)..."
+
+    if [[ ! -f "${conf}.phpup.bak" ]]; then
+        sudo cp "$conf" "${conf}.phpup.bak"
+    fi
+
+    # Enable mod_rewrite + FastCGI modules
+    sudo sed -i 's|^#LoadModule rewrite_module modules/mod_rewrite.so|LoadModule rewrite_module modules/mod_rewrite.so|' "$conf"
+    print_ok "Enabled mod_rewrite"
+
+    # ServerName — stock Arch conf has commented "#ServerName www.example.com:80"
+    if grep -q '^#ServerName www\.example\.com:80' "$conf" 2>/dev/null; then
+        sudo sed -i 's|^#ServerName www\.example\.com:80|ServerName localhost:80|' "$conf"
+        print_ok "Set ServerName to localhost:80"
+    elif ! grep -q '^ServerName ' "$conf" 2>/dev/null; then
+        echo "ServerName localhost:80" | sudo tee -a "$conf" > /dev/null
+        print_ok "Set ServerName to localhost:80"
+    fi
+
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        # DocumentRoot + its <Directory> block (Arch defaults to /srv/http)
+        sudo sed -i "s@DocumentRoot \"/srv/http\"@DocumentRoot \"${DOC_ROOT}\"@" "$conf"
+        sudo sed -i "s@<Directory \"/srv/http\">@<Directory \"${DOC_ROOT}\">@" "$conf"
+        print_ok "Set DocumentRoot to ${DOC_ROOT}"
+
+        # Ensure <Directory "${DOC_ROOT}"> allows .htaccess overrides + access
+        if grep -q "<Directory \"${DOC_ROOT}\">" "$conf" 2>/dev/null; then
+            if ! sudo sed -i "\|<Directory \"${DOC_ROOT}\">|,\|</Directory>|s/AllowOverride None/AllowOverride All/g" "$conf"; then
+                print_err "Could not enable .htaccess overrides for ${DOC_ROOT}"
+                return 1
+            fi
+            print_ok "Set AllowOverride All for ${DOC_ROOT}"
+        else
+            sudo tee -a "$conf" > /dev/null <<EOF
+
+<Directory "${DOC_ROOT}">
+    Options Indexes FollowSymLinks
+    AllowOverride All
+    Require all granted
+</Directory>
+EOF
+            print_ok "Added Directory grant for ${DOC_ROOT}"
+        fi
+    fi
+
+    sudo sed -i 's/DirectoryIndex index\.html$/DirectoryIndex index.php index.html/' "$conf"
+    print_ok "Added index.php to DirectoryIndex"
+
+    # Route Apache logs to ~/phpup/logs
+    sudo sed -i "s|^ErrorLog .*|ErrorLog \"${LOGS_DIR}/apache_error.log\"|" "$conf"
+    sudo sed -i "s|^[[:space:]]*CustomLog .*|    CustomLog \"${LOGS_DIR}/apache_access.log\" common|" "$conf"
+    print_ok "Routed logs to ${LOGS_DIR}"
+
+    # Ensure conf.d drop-ins are included (Arch ships this by default; self-heal if removed)
+    sudo mkdir -p /etc/httpd/conf/conf.d 2>/dev/null || true
+    if ! grep -q 'IncludeOptional conf/conf\.d/\*\.conf' "$conf" 2>/dev/null; then
+        echo "IncludeOptional conf/conf.d/*.conf" | sudo tee -a "$conf" > /dev/null
+    fi
+
+    # Ensure www and logs directories are writable by both user and Apache (http)
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo chgrp -R http "$DOC_ROOT" 2>/dev/null || true
+        sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+        print_ok "Set ${DOC_ROOT} group to http (775)"
+    fi
+    sudo chgrp http "$LOGS_DIR" 2>/dev/null || true
+    sudo chmod 2775 "$LOGS_DIR" 2>/dev/null || true
+
+    # Ensure http user can traverse $HOME and ~/phpup (default 700 blocks http)
+    chmod o+x "$HOME" "$BASE_DIR" 2>/dev/null || true
+
+    # Arch's httpd.service ships ProtectHome=on, which blocks serving ~/phpup/www.
+    # Add a phpup-managed systemd drop-in rather than editing /usr/lib/systemd.
+    write_systemd_dropin httpd "$(printf '[Service]\nProtectHome=off')"
+    print_ok "Configured httpd.service drop-in (ProtectHome=off)"
+
+    # PHP-FPM integration — Apache proxies .php to the active FPM socket
+    local fpm_slot
+    fpm_slot=$(fpm_active_version || pacman_php_slot || true)
+    if [[ -n "$fpm_slot" ]]; then
+        wire_apache_fpm "$fpm_slot"
+    fi
+
+    sudo systemctl enable httpd 2>/dev/null || true
+    sudo systemctl reload httpd 2>/dev/null || true
+    print_ok "Apache configured"
+}
+
 # ---- Apache Configuration (MacPorts) ------------------------
 configure_apache_ports() {
     local conf="${PORT_PREFIX}/etc/apache2/httpd.conf"
@@ -1964,8 +2525,10 @@ configure_apache_ports() {
     print_ok "Set ServerName to localhost:80"
 
     # DocumentRoot + its <Directory> block (both reference /opt/local/www/apache2/html)
-    sudo sed -i.bak "s@${PORT_PREFIX}/www/apache2/html@$DOC_ROOT@g" "$conf"
-    print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo sed -i.bak "s@${PORT_PREFIX}/www/apache2/html@$DOC_ROOT@g" "$conf"
+        print_ok "Set DocumentRoot to ${DOC_ROOT}"
+    fi
 
     # Logs — handle both relative ("logs/error_log", ServerRoot-dependent) and absolute forms
     sudo sed -i.bak "s@^ErrorLog.*@ErrorLog ${LOGS_DIR}/apache_error.log@" "$conf"
@@ -2015,9 +2578,11 @@ PMAALIAS
     print_ok "Created phpMyAdmin alias"
 
     # www dir writable by Apache (macOS _www, same as brew path)
-    sudo chgrp -R _www "$DOC_ROOT" 2>/dev/null || true
-    sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
-    print_ok "Set ${DOC_ROOT} group to _www (775)"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        sudo chgrp -R _www "$DOC_ROOT" 2>/dev/null || true
+        sudo chmod -R 775 "$DOC_ROOT" 2>/dev/null || true
+        print_ok "Set ${DOC_ROOT} group to _www (775)"
+    fi
 
     sudo rm -f "${conf}.bak"
 }
@@ -2026,6 +2591,10 @@ PMAALIAS
 configure_php() {
     if [[ $USE_APT == 1 ]]; then
         configure_php_apt
+        return
+    fi
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        configure_php_pacman
         return
     fi
     if [[ $USE_PORTS == 1 ]]; then
@@ -2181,6 +2750,93 @@ configure_php_apt() {
     print_ok "PHP configured"
 }
 
+# ---- PHP Configuration (pacman — Arch / Omarchy) ------------
+configure_php_pacman() {
+    local slot="${1:-}"
+    [[ -z "$slot" ]] && slot=$(pacman_php_slot || fpm_active_version || echo "php")
+
+    local php_bin php_ini fpm_unit
+    if [[ "$slot" == "php-legacy" ]]; then
+        php_bin="/usr/bin/php-legacy"
+        php_ini="/etc/php-legacy/php.ini"
+        fpm_unit="php-fpm-legacy"
+    else
+        slot="php"
+        php_bin="/usr/bin/php"
+        php_ini="/etc/php/php.ini"
+        fpm_unit="php-fpm"
+    fi
+
+    if [[ ! -f "$php_ini" ]]; then
+        print_warn "Could not locate ${php_ini} — skipping PHP configuration"
+        return
+    fi
+
+    print_info "Configuring PHP (pacman: ${slot})..."
+
+    if [[ ! -f "${php_ini}.phpup.bak" ]]; then
+        sudo cp "$php_ini" "${php_ini}.phpup.bak"
+    fi
+
+    # Enable extensions matching the apt set (skip statically compiled ones and
+    # only enable .so modules that actually exist for this PHP slot).
+    local ext_dir static_exts ext
+    ext_dir=$("$php_bin" -n -r 'echo PHP_EXTENSION_DIR;' 2>/dev/null || true)
+    static_exts=$("$php_bin" -n -m 2>/dev/null || true)
+    local extensions=("bcmath" "bz2" "curl" "fileinfo" "gd" "iconv" "intl" "mbstring" "mysqli" "openssl" "pdo_mysql" "pdo_sqlite" "sodium" "sqlite3" "zip")
+    for ext in "${extensions[@]}"; do
+        if printf '%s\n' "$static_exts" | grep -qix "$ext"; then
+            continue
+        fi
+        if [[ -n "$ext_dir" && -f "${ext_dir}/${ext}.so" ]]; then
+            if grep -qE "^;[[:space:]]*extension=${ext}([[:space:]]|$)" "$php_ini" 2>/dev/null; then
+                sudo sed -i -E "s|^;[[:space:]]*extension=${ext}|extension=${ext}|" "$php_ini" 2>/dev/null || true
+            elif ! grep -qE "^[[:space:]]*extension=${ext}([[:space:]]|$)" "$php_ini" 2>/dev/null; then
+                echo "extension=${ext}" | sudo tee -a "$php_ini" > /dev/null
+            fi
+        fi
+    done
+    print_ok "Enabled PHP extensions (${slot})"
+
+    # PHP < 8.5 (e.g. php-legacy 8.3) ships opcache as a loadable zend_extension;
+    # PHP 8.5+ compiles Zend OPcache into core.
+    if ! printf '%s\n' "$static_exts" | grep -qi 'Zend OPcache'; then
+        if [[ -n "$ext_dir" && -f "${ext_dir}/opcache.so" ]]; then
+            if grep -qE '^;[[:space:]]*zend_extension=opcache' "$php_ini" 2>/dev/null; then
+                sudo sed -i -E 's|^;[[:space:]]*zend_extension=opcache|zend_extension=opcache|' "$php_ini" 2>/dev/null || true
+            elif ! grep -qE '^[[:space:]]*zend_extension=opcache' "$php_ini" 2>/dev/null; then
+                echo "zend_extension=opcache" | sudo tee -a "$php_ini" > /dev/null
+            fi
+        fi
+    fi
+
+    apply_php_ini_policy "$php_ini" "sudo sed -i" "sudo tee -a" "$slot"
+
+    # OPCache (opcache.enable applies to web SAPIs; opcache.enable_cli defaults to 0)
+    if grep -q "^;*opcache.enable=" "$php_ini" 2>/dev/null; then
+        sudo sed -i "s/^;*opcache.enable=.*/opcache.enable=1/" "$php_ini"
+        sudo sed -i "s/^;*opcache.memory_consumption=.*/opcache.memory_consumption=256/" "$php_ini"
+        sudo sed -i "s/^;*opcache.interned_strings_buffer=.*/opcache.interned_strings_buffer=16/" "$php_ini"
+        sudo sed -i "s/^;*opcache.max_accelerated_files=.*/opcache.max_accelerated_files=20000/" "$php_ini"
+        print_ok "Configured OPCache (256MB, JIT-ready)"
+    fi
+
+    # Ensure logs dir is writable by http for php_errors.log
+    sudo chgrp http "$LOGS_DIR" 2>/dev/null || true
+    sudo chmod 2775 "$LOGS_DIR" 2>/dev/null || true
+
+    # Arch's php-fpm / php-fpm-legacy units ship ProtectHome=true & ProtectSystem=full,
+    # which blocks serving ~/phpup/www, writing sessions/logs, and PMA template cache.
+    write_systemd_dropin "$fpm_unit" "$(printf '[Service]\nProtectHome=false\nReadWritePaths=%s /var/lib/phpmyadmin/tmp' "$BASE_DIR")"
+    print_ok "Configured ${fpm_unit}.service drop-in (ProtectHome=false)"
+
+    sudo systemctl enable "$fpm_unit" 2>/dev/null || true
+    if systemctl is-active --quiet "$fpm_unit" 2>/dev/null; then
+        sudo systemctl reload "$fpm_unit" 2>/dev/null || sudo systemctl restart "$fpm_unit" 2>/dev/null || true
+    fi
+    print_ok "PHP configured"
+}
+
 # ---- PHP Configuration (MacPorts) ---------------------------
 configure_php_ports() {
     if [[ $PHP == 0 ]]; then print_warn "PHP not installed — skipping configuration"; return; fi
@@ -2240,6 +2896,10 @@ configure_php_ports() {
 configure_mariadb() {
     if [[ $USE_APT == 1 ]]; then
         configure_mariadb_apt
+        return
+    fi
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        configure_mariadb_pacman
         return
     fi
     if [[ $USE_PORTS == 1 ]]; then
@@ -2347,6 +3007,70 @@ configure_mariadb_apt() {
         fi
     else
         print_warn "Could not configure MariaDB error log — config file not found"
+    fi
+
+    print_ok "MariaDB configured"
+}
+
+# ---- MariaDB Configuration (pacman — Arch / Omarchy) --------
+configure_mariadb_pacman() {
+    print_info "Configuring MariaDB (pacman)..."
+
+    local datadir="/var/lib/mysql"
+    # Arch does NOT initialize /var/lib/mysql on package install — do so only
+    # when the datadir is genuinely empty. Never wipe populated data.
+    if ! { sudo test -d "${datadir}/mysql" && [[ -n "$(sudo ls -A "${datadir}/mysql" 2>/dev/null)" ]]; }; then
+        if ! sudo test -d "$datadir" || [[ -z "$(sudo ls -A "$datadir" 2>/dev/null)" ]]; then
+            print_info "Initializing MariaDB data directory..."
+            sudo mkdir -p "$datadir" 2>/dev/null || true
+            sudo chown mysql:mysql "$datadir" 2>/dev/null || true
+            if sudo mariadb-install-db --user=mysql --basedir=/usr --datadir="$datadir" >/dev/null 2>&1; then
+                print_ok "Initialized MariaDB data directory (${datadir})"
+            else
+                print_warn "mariadb-install-db failed — data dir may need manual init"
+            fi
+        else
+            print_warn "MariaDB data directory (${datadir}) is non-empty without mysql/ schema — leaving untouched"
+        fi
+    fi
+
+    # Route MariaDB error log to ~/phpup/logs/mariadb_error.log via drop-in config
+    chmod o+x "$HOME" "$BASE_DIR" "$LOGS_DIR" 2>/dev/null || true
+    sudo touch "${LOGS_DIR}/mariadb_error.log" 2>/dev/null || true
+    sudo chown mysql:mysql "${LOGS_DIR}/mariadb_error.log" 2>/dev/null || true
+
+    # Arch's mariadb.service ships ProtectHome=true — grant read/write to LOGS_DIR
+    write_systemd_dropin mariadb "$(printf '[Service]\nProtectHome=false\nReadWritePaths=%s' "$LOGS_DIR")"
+    print_ok "Configured mariadb.service drop-in (ProtectHome=false)"
+
+    local mariadb_conf="/etc/my.cnf.d/99-phpup.cnf"
+    sudo mkdir -p /etc/my.cnf.d 2>/dev/null || true
+    sudo tee "$mariadb_conf" > /dev/null <<EOF
+[mysqld]
+log_error = ${LOGS_DIR}/mariadb_error.log
+EOF
+    print_ok "Set MariaDB error log to ${LOGS_DIR}/mariadb_error.log"
+
+    # Enable & start MariaDB and wait for socket readiness
+    sudo systemctl enable mariadb 2>/dev/null || true
+    sudo systemctl start mariadb 2>/dev/null || true
+    local waited=0
+    while [[ $waited -lt 10 ]]; do
+        if sudo mariadb -u root -e "SELECT 1" &>/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    # Set blank root password for TCP connections (switch from unix_socket auth)
+    if sudo mariadb -u root -e "SELECT 1" &>/dev/null 2>&1; then
+        sudo mariadb -u root -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING ''; FLUSH PRIVILEGES;" 2>/dev/null || true
+        print_ok "MariaDB root access confirmed (no password via native auth)"
+    elif mariadb -u root -e "SELECT 1" &>/dev/null 2>&1; then
+        print_ok "MariaDB root access confirmed (no password)"
+    else
+        print_warn "Could not connect to MariaDB as root — you may need to set a password manually"
     fi
 
     print_ok "MariaDB configured"
@@ -2507,6 +3231,10 @@ ensure_pma_tmp() {
 configure_phpmyadmin() {
     if [[ $USE_APT == 1 ]]; then
         configure_phpmyadmin_apt
+        return
+    fi
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        configure_phpmyadmin_pacman
         return
     fi
     if [[ $USE_PORTS == 1 ]]; then
@@ -2768,6 +3496,127 @@ PMACONF
     print_ok "phpMyAdmin configured"
 }
 
+# ---- phpMyAdmin Configuration (pacman — Arch / Omarchy) -----
+configure_phpmyadmin_pacman() {
+    print_info "Configuring phpMyAdmin (pacman)..."
+
+    local pma_dir
+    pma_dir=$(pma_path)
+
+    # Use conf.d override — works across all phpMyAdmin versions without fragile sed
+    local pma_override="/etc/phpmyadmin/conf.d/phpup.php"
+    sudo mkdir -p /etc/phpmyadmin/conf.d 2>/dev/null || true
+
+    # Preserve existing blowfish secret and controlpass across re-configures
+    local pma_secret_val pma_pass=""
+    pma_secret_val=$(sed -n "s/.*'\([0-9a-f]\{32\}\)'.*/\1/p" "$pma_override" 2>/dev/null | tail -1)
+    [[ -n "$pma_secret_val" ]] || pma_secret_val=$(pma_secret)
+    pma_pass=$(grep -oP "(?<=controlpass'\] = ')[^']*" "$pma_override" 2>/dev/null | head -1)
+    [[ -n "$pma_pass" ]] || pma_pass=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+
+    sudo tee "$pma_override" > /dev/null <<'PMACONF'
+<?php
+// phpup — phpMyAdmin configuration overrides (Arch / Omarchy)
+// Scoped to phpMyAdmin only: silence twig deprecation notices on newer PHP.
+error_reporting(E_ALL & ~E_DEPRECATED);
+$cfg['VersionCheck'] = false;
+$cfg['SendErrorReports'] = 'never';
+$cfg['LoginCookieValidity'] = 14400;
+$cfg['TempDir'] = '/var/lib/phpmyadmin/tmp';
+PMACONF
+    echo "\$cfg['blowfish_secret'] = '${pma_secret_val}';" | sudo tee -a "$pma_override" > /dev/null
+    print_ok "Applied phpMyAdmin overrides (performance, 4h cookie, blowfish secret)"
+
+    # Wire config.inc.php to load /etc/phpmyadmin/conf.d/*.php + AllowNoPassword
+    local main_pma_conf="${pma_dir}/config.inc.php"
+    if [[ "$pma_dir" == "/usr/share/webapps/phpMyAdmin" && -f /etc/webapps/phpmyadmin/config.inc.php ]]; then
+        main_pma_conf="/etc/webapps/phpmyadmin/config.inc.php"
+    fi
+    if [[ ! -f "$main_pma_conf" ]] || ! grep -q "conf.d" "$main_pma_conf" 2>/dev/null; then
+        sudo tee "$main_pma_conf" > /dev/null <<'CONFDINCLUDE'
+<?php
+// phpup — load conf.d overrides + AllowNoPassword
+$conf_d_dir = '/etc/phpmyadmin/conf.d/';
+if (is_dir($conf_d_dir)) {
+    foreach (glob($conf_d_dir . '*.php') as $conf_file) {
+        include $conf_file;
+    }
+}
+// AllowNoPassword for root (conf.d loads before $cfg['Servers'] is populated)
+$cfg['Servers'][1]['AllowNoPassword'] = true;
+CONFDINCLUDE
+        print_ok "Created phpMyAdmin config with conf.d include"
+    fi
+
+    # Template cache directory outside /usr (FPM ships ProtectSystem=full)
+    ensure_pma_tmp "/var/lib/phpmyadmin/tmp" "http"
+
+    # Configure phpMyAdmin storage database (named 'pma')
+    local pma_sql="${pma_dir}/sql/create_tables.sql"
+    if [[ -f "$pma_sql" ]]; then
+        if ! mariadb -u root -e "USE pma" &>/dev/null 2>&1; then
+            print_info "Setting up phpMyAdmin storage database..."
+            sed 's/phpmyadmin/pma/g' "$pma_sql" | mariadb -u root 2>/dev/null || true
+        fi
+        if mariadb -u root -e "SELECT 1" &>/dev/null 2>&1; then
+            if mariadb -u root -e "CREATE USER IF NOT EXISTS 'pma'@'localhost' IDENTIFIED BY '${pma_pass}'; ALTER USER 'pma'@'localhost' IDENTIFIED BY '${pma_pass}'; GRANT SELECT, INSERT, UPDATE, DELETE ON pma.* TO 'pma'@'localhost'; FLUSH PRIVILEGES;"; then
+                if MYSQL_PWD="$pma_pass" mariadb -u pma -e "SELECT 1" &>/dev/null 2>&1; then
+                    print_ok "Configured phpMyAdmin storage database (pma)"
+                else
+                    print_warn "pma control-user password set but login verification failed"
+                fi
+            else
+                print_warn "Could not set the pma control-user password"
+            fi
+        else
+            print_warn "MariaDB not running — pma control-user alignment skipped (keeping existing pass)"
+        fi
+        sudo tee -a "$pma_override" > /dev/null <<EOF
+\$cfg['Servers'][1]['controluser'] = 'pma';
+\$cfg['Servers'][1]['controlpass'] = '${pma_pass}';
+\$cfg['Servers'][1]['pmadb'] = 'pma';
+\$cfg['Servers'][1]['bookmarktable'] = 'pma__bookmark';
+\$cfg['Servers'][1]['relation'] = 'pma__relation';
+\$cfg['Servers'][1]['table_info'] = 'pma__table_info';
+\$cfg['Servers'][1]['table_coords'] = 'pma__table_coords';
+\$cfg['Servers'][1]['pdf_pages'] = 'pma__pdf_pages';
+\$cfg['Servers'][1]['column_info'] = 'pma__column_info';
+\$cfg['Servers'][1]['history'] = 'pma__history';
+\$cfg['Servers'][1]['table_uiprefs'] = 'pma__table_uiprefs';
+\$cfg['Servers'][1]['tracking'] = 'pma__tracking';
+\$cfg['Servers'][1]['userconfig'] = 'pma__userconfig';
+\$cfg['Servers'][1]['recent'] = 'pma__recent';
+\$cfg['Servers'][1]['favorite'] = 'pma__favorite';
+\$cfg['Servers'][1]['users'] = 'pma__users';
+\$cfg['Servers'][1]['usergroups'] = 'pma__usergroups';
+\$cfg['Servers'][1]['navigationhiding'] = 'pma__navigationhiding';
+\$cfg['Servers'][1]['savedsearches'] = 'pma__savedsearches';
+\$cfg['Servers'][1]['central_columns'] = 'pma__central_columns';
+\$cfg['Servers'][1]['designer_settings'] = 'pma__designer_settings';
+\$cfg['Servers'][1]['export_templates'] = 'pma__export_templates';
+EOF
+    else
+        print_info "phpMyAdmin storage tables not found — skipping storage setup"
+    fi
+
+    # Apache alias drop-in for /phpmyadmin
+    local pma_apache_conf="/etc/httpd/conf/conf.d/phpup-phpmyadmin.conf"
+    sudo mkdir -p /etc/httpd/conf/conf.d 2>/dev/null || true
+    sudo tee "$pma_apache_conf" > /dev/null <<EOF
+Alias /phpmyadmin "${pma_dir}"
+<Directory "${pma_dir}">
+    Options FollowSymLinks
+    DirectoryIndex index.php
+    AllowOverride All
+    Require all granted
+</Directory>
+EOF
+    print_ok "Configured Apache phpMyAdmin alias (${pma_apache_conf})"
+    sudo systemctl reload httpd 2>/dev/null || true
+
+    print_ok "phpMyAdmin configured"
+}
+
 # ---- phpMyAdmin Configuration (MacPorts) ---------------------
 configure_phpmyadmin_ports() {
     print_info "Configuring phpMyAdmin (MacPorts)..."
@@ -2934,8 +3783,10 @@ cmd_install() {
     sudo -v || true
 
     # Create directories
-    mkdir -p "$DOC_ROOT"
-    print_ok "Created directory: ${DOC_ROOT}"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        mkdir -p "$DOC_ROOT"
+        print_ok "Created directory: ${DOC_ROOT}"
+    fi
 
     mkdir -p "$LOGS_DIR"
     print_ok "Created directory: ${LOGS_DIR}"
@@ -2977,6 +3828,37 @@ cmd_install() {
             else
                 print_warn "phpMyAdmin tarball download failed — falling back to apt package"
                 sudo DEBIAN_FRONTEND=noninteractive apt install -y phpmyadmin && PHPMYADMIN=1
+            fi
+        fi
+
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        printf "\n"
+        print_info "Installing packages via pacman..."
+        printf "\n"
+        local pkgs_to_install=()
+        [[ $APACHE == 0 ]] && pkgs_to_install+=(apache)
+        [[ $MARIADB == 0 ]] && pkgs_to_install+=(mariadb)
+        [[ $PHP == 0 ]] && pkgs_to_install+=(php php-fpm php-gd php-sqlite php-sodium)
+        if [[ ${#pkgs_to_install[@]} -gt 0 ]]; then
+            # Never run partial `-Sy <pkg>` upgrades on Arch/Omarchy: install from
+            # the current sync DB first, and only fall back to a full `-Syu` if
+            # mirrors have moved ahead of the local sync DB.
+            if ! sudo pacman -S --needed --noconfirm "${pkgs_to_install[@]}"; then
+                print_warn "Local sync DB may be behind mirrors — running full system sync + install..."
+                pacman_sysupgrade --needed "${pkgs_to_install[@]}" || true
+            fi
+            pacman -Q apache &>/dev/null && APACHE=1
+            { pacman -Q mariadb &>/dev/null || pacman -Q mariadb-lts &>/dev/null; } && MARIADB=1
+            { pacman -Q php &>/dev/null || pacman -Q php-legacy &>/dev/null; } && PHP=1
+        fi
+        if [[ $PHPMYADMIN == 0 ]]; then
+            local pma_latest
+            pma_latest=$(latest_pma_version)
+            if [[ -n "$pma_latest" ]] && install_pma_tarball "$pma_latest" /usr/share/phpmyadmin; then
+                PHPMYADMIN=1
+            else
+                print_warn "phpMyAdmin tarball download failed — falling back to pacman package"
+                sudo pacman -S --needed --noconfirm phpmyadmin && PHPMYADMIN=1
             fi
         fi
 
@@ -3058,9 +3940,11 @@ cmd_install() {
         fi
     fi
 
-    # Create phpinfo.php (before chown takes ownership from user)
-    printf "<?php phpinfo(); ?>\n" > "${DOC_ROOT}/phpinfo.php"
-    print_ok "Created: ${DOC_ROOT}/phpinfo.php"
+    if [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]]; then
+        # Create phpinfo.php (before chown takes ownership from user)
+        printf "<?php phpinfo(); ?>\n" > "${DOC_ROOT}/phpinfo.php"
+        print_ok "Created: ${DOC_ROOT}/phpinfo.php"
+    fi
 
     # Configure components
     configure_apache
@@ -3095,7 +3979,7 @@ cmd_install() {
         print_ok "INSTALLATION COMPLETE!"
         printf "\n"
         printf "${CYAN}Where to put website files?${RESET} %s\n" "$DOC_ROOT"
-        printf "${CYAN}How to test your PHP setup?${RESET} http://localhost/phpinfo.php\n"
+        [[ $DOC_ROOT != "$DEFAULT_DOC_ROOT" ]] || printf "${CYAN}How to test your PHP setup?${RESET} http://localhost/phpinfo.php\n"
         printf "${CYAN}Where to access phpMyAdmin?${RESET} http://localhost/phpmyadmin\n"
         printf "${CYAN}How to log into phpMyAdmin?${RESET} Username: root | Password: [blank]\n"
         printf "\n"
@@ -3234,6 +4118,111 @@ cmd_update() {
         # PMA config touches MariaDB (pma control user) — run it once the DB is
         # up so password alignment can't fail silently.
         configure_phpmyadmin
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        # Use checkupdates (from pacman-contrib) when available so we never sync
+        # /var/lib/pacman/sync without upgrading (partial upgrades break Arch).
+        local all_updates="" outdated=""
+        if command -v checkupdates &>/dev/null; then
+            all_updates=$(checkupdates 2>/dev/null || true)
+        else
+            all_updates=$(pacman -Qu 2>/dev/null || true)
+        fi
+        outdated=$(printf '%s\n' "$all_updates" | grep -E '^(apache|mariadb|mariadb-lts|php|php-legacy|phpmyadmin) ' || true)
+
+        # Also check if PHP is currently on php-legacy while newer `php` is in repos
+        local cur_slot switch_msg="" php_new_ver="" php_cur_ver=""
+        cur_slot=$(pacman_php_slot || echo "php")
+        if [[ "$cur_slot" == "php-legacy" ]]; then
+            php_new_ver=$(pacman -Si php 2>/dev/null | awk '/^Version/{print $3; exit}' | sed 's/^[0-9]*://; s/-.*//')
+            php_cur_ver=$("$(pacman_php_bin)" -r 'echo PHP_VERSION;' 2>/dev/null || pacman_pkg_version php-legacy)
+            if [[ -n "$php_new_ver" && -n "$php_cur_ver" ]]; then
+                switch_msg="PHP ${php_cur_ver} (php-legacy) → ${php_new_ver} (php)"
+            fi
+        fi
+
+        # Check for newer phpMyAdmin tarball
+        local pma_latest pma_update_msg=""
+        pma_latest=$(latest_pma_version)
+        if [[ -n "$pma_latest" && -n "$PHPMYADMIN_VERSION" && "$PHPMYADMIN_VERSION" != "$pma_latest" ]]; then
+            pma_update_msg="phpMyAdmin ${PHPMYADMIN_VERSION} → ${pma_latest}"
+        fi
+
+        if [[ -z "$outdated" && -z "$switch_msg" && -z "$pma_update_msg" ]]; then
+            print_ok "All stack components are up to date"
+            printf "\n"
+            read -r -p "Press Enter to continue..."
+            return
+        fi
+
+        printf "\n${CYAN}Updates available:${RESET}\n"
+        [[ -n "$switch_msg" ]] && printf "  %s\n" "$switch_msg"
+        if [[ -n "$outdated" ]]; then
+            local fam label oldv newv cnt plural
+            while IFS='|' read -r fam oldv newv cnt; do
+                case "$fam" in
+                    apache)      label="Apache" ;;
+                    mariadb)     label="MariaDB" ;;
+                    php-legacy)  label="PHP legacy" ;;
+                    php)         label="PHP" ;;
+                    phpmyadmin)  label="phpMyAdmin" ;;
+                    *)           label="$fam" ;;
+                esac
+                plural="packages"
+                [[ "$cnt" == "1" ]] && plural="package"
+                printf "  ${BOLD}%-11s${RESET} %-8s → %-8s (%s %s)\n" "$label" "$oldv" "$newv" "$cnt" "$plural"
+            done < <(summarize_pacman_outdated "$outdated")
+        fi
+        [[ -n "$pma_update_msg" ]] && printf "  %s\n" "$pma_update_msg"
+        if [[ -n "$outdated" ]]; then
+            printf "\n"
+            print_note "Arch/Omarchy is rolling-release: applying package updates runs a full system upgrade (pacman -Syu) so shared libraries stay in sync."
+        fi
+        printf "\n"
+
+        printf "${BOLD}Apply these updates? [y/N]:${RESET} "
+        read -r confirm
+        if [[ "$confirm" != "y" && "$confirm" != "Y" && "$confirm" != "yes" && "$confirm" != "Yes" ]]; then
+            print_info "Update cancelled."
+            printf "\n"
+            read -r -p "Press Enter to continue..."
+            return
+        fi
+
+        stop_services
+        warn_foreign_ports
+        printf "\n"
+
+        if [[ -n "$outdated" ]]; then
+            print_info "Upgrading packages via pacman..."
+            if ! pacman_sysupgrade; then
+                print_err "pacman upgrade failed — the components above were NOT updated"
+                components_ok=0
+            fi
+        fi
+
+        if [[ -n "$switch_msg" ]]; then
+            print_info "Moving PHP from php-legacy to current php..."
+            if install_php_slot_pacman php; then
+                configure_php_pacman php
+                switch_fpm_pacman php || components_ok=0
+            else
+                components_ok=0
+            fi
+        fi
+
+        if [[ -n "$pma_update_msg" ]]; then
+            install_pma_tarball "$pma_latest" /usr/share/phpmyadmin || print_warn "phpMyAdmin tarball upgrade failed"
+        fi
+
+        detect_all
+        configure_apache
+        configure_php
+        start_services || update_ok=0
+        if is_service_running mariadb; then
+            configure_phpmyadmin
+        else
+            print_warn "Skipped the phpMyAdmin setup — MariaDB is not running"
+        fi
     elif [[ $USE_PORTS == 1 ]]; then
         print_info "Updating ports tree (port selfupdate)..."
         print_info "This can take a minute or two — the ports tree is a large download."
@@ -3463,8 +4452,8 @@ backup_bin() {
     local which="$1" d
     case "$which" in
         mysql)
-            if [[ $USE_APT == 1 ]]; then
-                command -v mysql || command -v mariadb
+            if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]]; then
+                command -v mariadb || command -v mysql
             elif [[ $USE_PORTS == 1 ]]; then
                 printf '%s' "${PORT_PREFIX}/bin/mysql"
             else
@@ -3472,7 +4461,7 @@ backup_bin() {
             fi
             ;;
         dump)
-            if [[ $USE_APT == 1 ]]; then
+            if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]]; then
                 command -v mariadb-dump || command -v mysqldump
                 return
             fi
@@ -3903,7 +4892,7 @@ cmd_delete() {
 
     # Backup MariaDB data
     local mariadb_data
-    if [[ $USE_APT == 1 ]]; then
+    if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]]; then
         mariadb_data="/var/lib/mysql"
     elif [[ $USE_PORTS == 1 ]]; then
         mariadb_data="${PORT_PREFIX}/var/db/${MARIADB_PORT}"
@@ -3911,13 +4900,20 @@ cmd_delete() {
         mariadb_data="${BREW_PREFIX}/var/mysql"
     fi
 
-    if [[ -d "$mariadb_data" ]] && [[ "$(ls -A "$mariadb_data" 2>/dev/null)" ]]; then
+    local has_mariadb_data=0
+    if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 || $USE_PORTS == 1 ]]; then
+        sudo test -d "$mariadb_data" && [[ -n "$(sudo ls -A "$mariadb_data" 2>/dev/null)" ]] && has_mariadb_data=1
+    else
+        [[ -d "$mariadb_data" ]] && [[ -n "$(ls -A "$mariadb_data" 2>/dev/null)" ]] && has_mariadb_data=1
+    fi
+
+    if [[ $has_mariadb_data == 1 ]]; then
         # Handle existing backup
         if [[ -d "$DATA_BACKUP_DIR" ]]; then
             local timestamp
             timestamp=$(date "+%Y%m%d_%H%M%S")
             local archived_backup="${BASE_DIR}/data_backup_${timestamp}"
-            if [[ $USE_APT == 1 ]] || [[ $USE_PORTS == 1 ]]; then
+            if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 || $USE_PORTS == 1 ]]; then
                 sudo mv "$DATA_BACKUP_DIR" "$archived_backup" 2>/dev/null || true
             else
                 mv "$DATA_BACKUP_DIR" "$archived_backup" 2>/dev/null || true
@@ -3926,10 +4922,10 @@ cmd_delete() {
         fi
 
         # Copy entire data directory for full restore on reinstall.
-        # apt datadir is 700 mysql:mysql — must copy as root or the system
+        # apt/pacman datadir is 700 mysql:mysql — must copy as root or the system
         # schema and user databases are silently skipped (cp exits 0).
         # ports datadir is owned by _mysql — same sudo requirement.
-        if [[ $USE_APT == 1 ]] || [[ $USE_PORTS == 1 ]]; then
+        if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 || $USE_PORTS == 1 ]]; then
             sudo cp -r "$mariadb_data" "$DATA_BACKUP_DIR" 2>/dev/null || true
         else
             cp -r "$mariadb_data" "$DATA_BACKUP_DIR" 2>/dev/null || true
@@ -3961,6 +4957,44 @@ cmd_delete() {
         # removing it gives a genuinely fresh reinstall. Configs stay in /etc/mysql.
         sudo rm -rf /var/lib/mysql 2>/dev/null || true
         print_ok "Removed runtime state (/var/lib)"
+        print_ok "Uninstalled packages"
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        # Disable stack services before removal
+        local _unit
+        for _unit in httpd mariadb php-fpm php-fpm-legacy; do
+            sudo systemctl disable "$_unit" 2>/dev/null || true
+        done
+
+        # Collect installed stack packages (only those actually installed)
+        local stack_candidates=(
+            apache mariadb mariadb-lts phpmyadmin
+            php php-fpm php-gd php-sqlite php-sodium
+            php-legacy php-legacy-fpm php-legacy-gd php-legacy-sqlite php-legacy-sodium
+        )
+        local to_remove=() _p
+        for _p in "${stack_candidates[@]}"; do
+            pacman -Q "$_p" &>/dev/null && to_remove+=("$_p")
+        done
+        if [[ ${#to_remove[@]} -gt 0 ]]; then
+            sudo pacman -Rs --noconfirm "${to_remove[@]}" 2>/dev/null \
+                || sudo pacman -R --noconfirm "${to_remove[@]}" 2>/dev/null || true
+        fi
+
+        # Remove phpMyAdmin tarball, runtime state, and phpup-managed drop-ins
+        sudo rm -rf /usr/share/phpmyadmin /var/lib/phpmyadmin /var/lib/mysql 2>/dev/null || true
+        sudo rm -f "$(apache_fpm_conf)" "$(apache_fpm_conf).phpup.bak" \
+            /etc/httpd/conf/conf.d/phpup-phpmyadmin.conf \
+            /etc/my.cnf.d/99-phpup.cnf 2>/dev/null || true
+        sudo rm -f /etc/systemd/system/httpd.service.d/phpup.conf \
+            /etc/systemd/system/mariadb.service.d/phpup.conf \
+            /etc/systemd/system/php-fpm.service.d/phpup.conf \
+            /etc/systemd/system/php-fpm-legacy.service.d/phpup.conf 2>/dev/null || true
+        sudo systemctl daemon-reload 2>/dev/null || true
+
+        # Remove /usr/local/bin/php ONLY if it is phpup's symlink to /usr/bin/php*
+        pacman_set_cli_slot php
+
+        print_ok "Removed runtime state and systemd drop-ins"
         print_ok "Uninstalled packages"
     elif [[ $USE_PORTS == 1 ]]; then
         # Uninstall leaf-first (dependents before dependencies) so port does not
@@ -4012,7 +5046,7 @@ cmd_delete() {
             printf '%s\n' "$filtered_profile" > "$SHELL_PROFILE" 2>/dev/null
             print_ok "Restored shell PATH in ${SHELL_PROFILE}"
         fi
-    elif [[ $USE_APT == 0 ]]; then
+    elif [[ $USE_APT == 0 && ${USE_PACMAN:-0} == 0 ]]; then
         # Remove MariaDB data dir (brew uninstall leaves it behind)
         local mariadb_data="${BREW_PREFIX}/var/mysql"
         rm -rf "$mariadb_data" 2>/dev/null || true
@@ -4456,6 +5490,123 @@ php_switch_prompt() {
     echo "$target"
 }
 
+pacman_php_pkgs() {
+    # Package set for an Arch/Omarchy PHP slot ("php" or "php-legacy")
+    local slot="${1:-php}"
+    if [[ "$slot" == "php-legacy" ]]; then
+        echo "php-legacy php-legacy-fpm php-legacy-gd php-legacy-sqlite php-legacy-sodium"
+    else
+        echo "php php-fpm php-gd php-sqlite php-sodium"
+    fi
+}
+
+install_php_slot_pacman() {
+    local slot="$1"
+    # shellcheck disable=SC2046
+    if ! sudo pacman -S --needed --noconfirm $(pacman_php_pkgs "$slot"); then
+        return 1
+    fi
+    pacman_set_cli_slot "$slot"
+    return 0
+}
+
+switch_php_pacman() {
+    local current_slot
+    current_slot=$(pacman_php_slot || echo "php")
+
+    local -a slots=()
+    local -a labels=()
+    local slot ver series tag pre bin_path
+    for slot in php-legacy php; do
+        ver=$(pacman -Si "$slot" 2>/dev/null | awk '/^Version/{print $3; exit}' | sed 's/^[0-9]*://; s/-.*//')
+        [[ -z "$ver" ]] && ver=$(pacman_pkg_version "$slot")
+        [[ -z "$ver" ]] && continue
+        series="${ver%.*}"
+        slots+=("$slot")
+        pre=""
+        if php_is_prerelease "$ver"; then
+            pre=" ${YELLOW}(pre-release)${RESET}"
+        fi
+        bin_path="/usr/bin/${slot}"
+        tag=""
+        if [[ "$slot" == "$current_slot" ]]; then
+            tag=" ${GREEN}(active)${RESET}"
+        elif [[ -x "$bin_path" ]] && pacman -Q "$slot" &>/dev/null; then
+            tag=" ${YELLOW}(installed)${RESET}"
+        fi
+        labels+=("PHP ${series} (${ver}, ${slot})${tag}${pre}")
+    done
+
+    if [[ ${#slots[@]} -eq 0 ]]; then
+        print_err "No PHP packages found in pacman repositories."
+        printf "\n"
+        read -r -p "Press Enter to return to the dashboard..."
+        return
+    fi
+
+    printf "\n${CYAN}Available PHP versions (Arch official repos):${RESET}\n"
+    local i
+    for ((i = 0; i < ${#slots[@]}; i++)); do
+        printf "  %d) %b\n" "$((i + 1))" "${labels[$i]}"
+    done
+
+    printf "\n${BOLD}Enter the number of the PHP version to switch to (or press Enter to cancel):${RESET} "
+    read -r choice
+
+    if [[ -z "$choice" ]]; then
+        print_info "No change made."
+        printf "\n"
+        read -r -p "Press Enter to return to the dashboard..."
+        return
+    fi
+
+    if [[ ! "$choice" =~ ^[0-9]+$ ]] || [[ "$choice" -lt 1 || "$choice" -gt ${#slots[@]} ]]; then
+        print_err "Invalid selection."
+        printf "\n"
+        read -r -p "Press Enter to return to the dashboard..."
+        return
+    fi
+
+    local target="${slots[$((choice - 1))]}"
+    if [[ "$target" == "$current_slot" ]] && [[ "$(fpm_active_version || true)" == "$target" ]]; then
+        print_ok "${target} is already active."
+        printf "\n"
+        read -r -p "Press Enter to return to the dashboard..."
+        return
+    fi
+
+    print_info "Installing ${target} packages..."
+    if ! install_php_slot_pacman "$target"; then
+        print_err "Failed to install ${target}."
+        printf "\n"
+        read -r -p "Press Enter to return to the dashboard..."
+        return
+    fi
+
+    configure_php_pacman "$target"
+
+    if ! switch_fpm_pacman "$target"; then
+        print_err "PHP-FPM switch to ${target} failed."
+        printf "\n"
+        read -r -p "Press Enter to return to the dashboard..."
+        return
+    fi
+
+    detect_all
+    save_config "$BASE_DIR" "$APACHE_VERSION" "$MARIADB_VERSION" "$PHP_VERSION" "$PHPMYADMIN_VERSION"
+
+    local fpm_unit
+    fpm_unit=$(fpm_unit_name "$target")
+    print_ok "PHP switched to ${target} (previous slot kept installed — switch back anytime with fu)"
+    printf "\n${BOLD}Verification:${RESET}\n"
+    printf "  PHP CLI:      %s (%s)\n" "$("$(pacman_php_bin)" -r 'echo PHP_VERSION;' 2>/dev/null)" "$(pacman_php_bin)"
+    printf "  PHP-FPM:      %s (%s)\n" "$fpm_unit" "$(systemctl is-active "$fpm_unit" 2>/dev/null)"
+    printf "  Apache PHP:   %s\n" "$(verify_apache_php || echo "unreachable")"
+    printf "  TLS from PHP: %s\n" "$(verify_php_tls || echo "failed (CA bundle / openssl)")"
+    printf "\n"
+    read -r -p "Press Enter to return to the dashboard..."
+}
+
 cmd_forced_update() {
     if [[ $STACK == 0 ]]; then
         print_err "Nothing to switch — stack is not installed."
@@ -4469,6 +5620,11 @@ cmd_forced_update() {
     if [[ $USE_APT == 1 ]]; then
         ensure_php_repo 2>/dev/null || true
         switch_php_apt
+        return
+    fi
+
+    if [[ ${USE_PACMAN:-0} == 1 ]]; then
+        switch_php_pacman
         return
     fi
 
@@ -4641,7 +5797,7 @@ check_restore_data() {
 
         if [[ "$restore" != "n" && "$restore" != "N" && "$restore" != "no" && "$restore" != "No" ]]; then
             # Stop MariaDB, replace data dir, start
-            if [[ $USE_APT == 1 ]]; then
+            if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]]; then
                 sudo systemctl stop mariadb 2>/dev/null
                 sleep 1
                 local mariadb_data="/var/lib/mysql"
@@ -4694,21 +5850,26 @@ intel_brew_notice() {
 
 # ---- Backend Selection --------------------------------------
 detect_backend() {
-    [[ $USE_APT == 1 ]] && return          # Linux: apt, never touch
-
-    # An explicit PHPPUP_BACKEND choice outranks everything else — including the
-    # Apple Silicon default below, which the docs promise can be overridden.
+    # An explicit PHPPUP_BACKEND choice outranks everything else — including
+    # platform defaults (Linux apt/pacman and Apple Silicon brew).
     local choice="${PHPPUP_BACKEND:-}"
     case "$choice" in
-        port|macports) USE_PORTS=1; return ;;
+        pacman|arch)
+            USE_PACMAN=1; USE_APT=0; USE_PORTS=0; HTTPD_USER="http"; return ;;
+        apt|debian|ubuntu)
+            USE_APT=1; USE_PACMAN=0; USE_PORTS=0; HTTPD_USER="www-data"; return ;;
+        port|macports)
+            USE_PORTS=1; USE_APT=0; USE_PACMAN=0; return ;;
         brew|homebrew)
             # Forcing brew on an Intel Mac is allowed, but it still means PHP
             # compiles from source — say so rather than pretending otherwise.
-            USE_PORTS=0
+            USE_PORTS=0; USE_APT=0; USE_PACMAN=0
             [[ "$ARCH" == "x86_64" ]] && INTEL_BREW_NO_BOTTLES=1
             return
             ;;
     esac
+
+    [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]] && return   # Linux native backend, never touch
 
     # The backend you last used sticks. save_config() records package_manager on
     # every install and update; without this, the "existing Homebrew stack" rule
@@ -5198,6 +6359,7 @@ CLI_EXIT=0
 CLI_WARNINGS=""
 CLI_TO=""
 CLI_PATH=""
+CLI_PATH_SET=0
 CLI_DRY=0
 CLI_LIST=0
 CLI_ADD=0
@@ -5248,7 +6410,7 @@ stack_pids() {
     local pat pid
     for pat in "$@"; do
         for pid in $(pgrep "$flag" "$pat" 2>/dev/null); do
-            if [[ $USE_APT == 1 ]]; then
+            if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]]; then
                 printf '%s\n' "$pid"
                 continue
             fi
@@ -5269,13 +6431,15 @@ svc_running_flag() {
 }
 
 apache_proc_name() {
-    # Debian/Ubuntu ship the binary as apache2; brew and MacPorts use httpd.
+    # Debian/Ubuntu ship the binary as apache2; Arch/Omarchy, brew and MacPorts use httpd.
     if [[ $USE_APT == 1 ]]; then printf 'apache2'; else printf 'httpd'; fi
 }
 
 service_names() {
     if [[ $USE_APT == 1 ]]; then
         printf 'apache2 mariadb'
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        printf 'httpd mariadb'
     elif [[ $USE_PORTS == 1 ]]; then
         printf 'apache2 %s' "$MARIADB_PORT"
     else
@@ -5288,11 +6452,13 @@ services_registered_state() {
     SVC_APACHE_REG=0
     SVC_MARIADB_REG=0
     SVC_AUTOSTART=0
-    if [[ $USE_APT == 1 ]]; then
-        systemctl list-unit-files --no-legend apache2.service 2>/dev/null | grep -q . && SVC_APACHE_REG=1
+    if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]]; then
+        local apache_unit="apache2"
+        [[ ${USE_PACMAN:-0} == 1 ]] && apache_unit="httpd"
+        systemctl list-unit-files --no-legend "${apache_unit}.service" 2>/dev/null | grep -q . && SVC_APACHE_REG=1
         systemctl list-unit-files --no-legend mariadb.service 2>/dev/null | grep -q . && SVC_MARIADB_REG=1
         if [[ $SVC_APACHE_REG == 1 && $SVC_MARIADB_REG == 1 ]]; then
-            if [[ "$(systemctl is-enabled apache2 2>/dev/null)" == "enabled" ]] \
+            if [[ "$(systemctl is-enabled "$apache_unit" 2>/dev/null)" == "enabled" ]] \
                && [[ "$(systemctl is-enabled mariadb 2>/dev/null)" == "enabled" ]]; then
                 SVC_AUTOSTART=1
             fi
@@ -5313,6 +6479,14 @@ services_registered_state() {
 pma_path() {
     if [[ $USE_APT == 1 ]]; then
         printf '/usr/share/phpmyadmin'
+    elif [[ ${USE_PACMAN:-0} == 1 ]]; then
+        if [[ -d /usr/share/phpmyadmin ]]; then
+            printf '/usr/share/phpmyadmin'
+        elif [[ -d /usr/share/webapps/phpMyAdmin ]]; then
+            printf '/usr/share/webapps/phpMyAdmin'
+        else
+            printf '/usr/share/phpmyadmin'
+        fi
     elif [[ $USE_PORTS == 1 ]]; then
         printf '%s' "$PMA_DIR"
     else
@@ -5342,10 +6516,12 @@ build_cli_status_json() {
     # Prints the status payload on stdout. Also leaves the summary values in
     # CLI_* globals so the human renderer does not have to re-parse JSON
     # (json_get is a flat, first-match parser and cannot walk components).
+    refresh_website_root
     local os_name="linux"
     [[ "$OSTYPE" == darwin* ]] && os_name="darwin"
     local backend="brew"
     [[ $USE_APT == 1 ]] && backend="apt"
+    [[ ${USE_PACMAN:-0} == 1 ]] && backend="pacman"
     [[ $USE_PORTS == 1 ]] && backend="ports"
 
     # config.json first: install/update write versions from the live system,
@@ -5520,7 +6696,10 @@ build_cli_status_json() {
     printf '"phpmyadmin":{"installed":%s,"version":%s,"running":null,"pids":[],"ports":[],"url":%s,"notes":null}},' \
         "$(jbool "$PHPMYADMIN")" "$(jstr "$v_pma")" "$(jstr "$pma_url")"
 
-    printf '"urls":{"root":"http://localhost/","phpmyadmin":%s,"phpinfo":"http://localhost/phpinfo.php"},' "$(jstr "$pma_url")"
+    local phpinfo_url=""
+    [[ $DOC_ROOT == "$DEFAULT_DOC_ROOT" ]] && phpinfo_url="http://localhost/phpinfo.php"
+    printf '"urls":{"root":"http://localhost/","phpmyadmin":%s,"phpinfo":%s},' \
+        "$(jstr "$pma_url")" "$(jstr "$phpinfo_url")"
     printf '"paths":{"www":%s,"logs":%s,"downloads":%s},' \
         "$(jstr "$DOC_ROOT")" "$(jstr "$LOGS_DIR")" "$(jstr "${BASE_DIR}/downloads")"
     printf '"logs":{"apache_error":%s,"apache_access":%s,"php_errors":%s,"mariadb_error":%s},' \
@@ -5547,6 +6726,7 @@ cli_human_status() {
     fi
     printf 'mariadb     %-10s %s\n' "$CLI_MARIA_VER" "$([[ $CLI_MARIA_RUN == 1 ]] && echo running || echo stopped)" >&3
     printf 'phpmyadmin  %-10s %s\n' "$CLI_PMA_VER" "$CLI_PMA_URL" >&3
+    printf 'Website root: %s\n' "$DOC_ROOT" >&3
 }
 
 cmd_cli_status() {
@@ -5576,6 +6756,203 @@ cmd_cli_version() {
     CLI_EXIT=0
 }
 
+refresh_website_root() {
+    APACHE_ROOT_CONF=""
+    APACHE_ROOT_SERVICE=""
+    if [[ $USE_APT == 1 ]]; then
+        APACHE_ROOT_CONF=/etc/apache2/sites-available/000-default.conf
+        APACHE_ROOT_CTL=apache2ctl
+        APACHE_ROOT_SERVICE=apache2
+    elif [[ $USE_PACMAN == 1 ]]; then
+        APACHE_ROOT_CONF=/etc/httpd/conf/httpd.conf
+        APACHE_ROOT_CTL=apachectl
+        APACHE_ROOT_SERVICE=httpd
+    elif [[ $USE_PORTS == 1 ]]; then
+        APACHE_ROOT_CONF="$PORT_PREFIX/etc/apache2/httpd.conf"
+        APACHE_ROOT_CTL="$PORT_PREFIX/sbin/apachectl"
+    elif [[ -n "$BREW_PREFIX" ]]; then
+        APACHE_ROOT_CONF="$BREW_PREFIX/etc/httpd/httpd.conf"
+        APACHE_ROOT_CTL="$BREW_PREFIX/bin/apachectl"
+    fi
+
+    DOC_ROOT="$DEFAULT_DOC_ROOT"
+    [[ -r "$APACHE_ROOT_CONF" ]] || return 0
+    local root
+    root=$(website_root_config "$APACHE_ROOT_CONF") || return 0
+    # A stock config can be restored by a package reinstall even when
+    # config.json still exists. Keep the installer on its setup path.
+    if ! grep -Fxq '# phpup website root' "$APACHE_ROOT_CONF"; then
+        case "$root" in
+            /var/www/html|/srv/http|"$BREW_PREFIX/var/www"|"$PORT_PREFIX/www/apache2/html") return 0 ;;
+        esac
+    fi
+    DOC_ROOT="$root"
+}
+
+# Read or rewrite the DocumentRoot and its matching Directory grant.
+website_root_config() {
+    PHPUP_NEW_ROOT="${2:-}" awk '
+        function path(value) {
+            sub(/^[[:space:]]+/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            sub(/^"/, "", value)
+            sub(/"$/, "", value)
+            if (value != "/") sub(/\/+$/, "", value)
+            return value
+        }
+        {
+            lines[NR] = $0
+            if ($0 == "# phpup website root") managed = 1
+            if (tolower($1) == "documentroot") {
+                root = $0
+                sub(/^[[:space:]]*[^[:space:]]+/, "", root)
+                root = path(root)
+                root_line = NR
+                roots++
+            }
+        }
+        END {
+            if (roots != 1 || substr(root, 1, 1) != "/") exit 1
+            destination = ENVIRON["PHPUP_NEW_ROOT"]
+            if (destination == "") {
+                print root
+                exit
+            }
+            for (i = 1; i <= NR; i++) {
+                line = lines[i]
+                if (tolower(line) ~ /^[[:space:]]*<directory[[:space:]].*>[[:space:]]*$/) {
+                    sub(/^[[:space:]]*<[^[:space:]]+/, "", line)
+                    sub(/>[[:space:]]*$/, "", line)
+                    directory = path(line)
+                    if (directory == root) {
+                        grants++
+                        grant_line = i
+                    } else if (directory == destination) {
+                        exit 1
+                    }
+                }
+            }
+            if (grants != 1) exit 1
+            for (i = grant_line + 1; i <= NR; i++) {
+                if (tolower(lines[i]) ~ /^[[:space:]]*<\/directory>[[:space:]]*$/) break
+                if (tolower(lines[i]) ~ /^[[:space:]]*allowoverride[[:space:]]+none[[:space:]]*$/) {
+                    sub(/[^[:space:]].*$/, "AllowOverride All", lines[i])
+                }
+            }
+            if (i > NR) exit 1
+            if (root != destination) {
+                match(lines[root_line], /^[[:space:]]*/)
+                lines[root_line] = substr(lines[root_line], 1, RLENGTH) "DocumentRoot \"" destination "\""
+                match(lines[grant_line], /^[[:space:]]*/)
+                lines[grant_line] = substr(lines[grant_line], 1, RLENGTH) "<Directory \"" destination "\">"
+            }
+            for (i = 1; i <= NR; i++) {
+                if (i == root_line && !managed) print "# phpup website root"
+                print lines[i]
+            }
+        }
+    ' "$1"
+}
+
+# Replace the file atomically, retaining its owner and permissions.
+replace_website_root_config() {
+    "$@" sh -c '
+        file=$1
+        stage=$(mktemp "$file.phpup.XXXXXXXX") || exit 1
+        trap '\''rm -f "$stage"'\'' EXIT
+        [ ! -L "$file" ] && cp -p "$file" "$stage" &&
+            cat > "$stage" && mv -f "$stage" "$file"
+    ' sh "$APACHE_ROOT_CONF"
+}
+
+apply_website_root() (
+    local destination="$1" work
+    local -a elevate=(sudo) reload=("$APACHE_ROOT_CTL" graceful)
+    [[ $CLI_JSON == 1 ]] && elevate=(sudo -n)
+    [[ $EUID == 0 ]] && elevate=()
+    [[ -n "$APACHE_ROOT_SERVICE" ]] && reload=(systemctl reload "$APACHE_ROOT_SERVICE")
+    work="$BASE_DIR/.website-root-change"
+    if ! (umask 077; mkdir "$work"); then
+        print_err "Could not acquire the website-root configuration lock: $work"
+        return 1
+    fi
+    trap 'rm -rf "$work"' EXIT
+
+    cp "$APACHE_ROOT_CONF" "$work/original" || return 1
+    if ! website_root_config "$work/original" "$destination" > "$work/updated"; then
+        print_err "Expected one DocumentRoot and one matching Directory block in $APACHE_ROOT_CONF."
+        return 1
+    fi
+    cmp -s "$work/original" "$APACHE_ROOT_CONF" || return 1
+    cmp -s "$work/original" "$work/updated" && return 0
+    replace_website_root_config "${elevate[@]}" < "$work/updated" || return 1
+    local reload_attempted=0
+    if "${elevate[@]}" "$APACHE_ROOT_CTL" configtest; then
+        is_service_running apache || return 0
+        reload_attempted=1
+        "${elevate[@]}" "${reload[@]}" && return 0
+    fi
+    if replace_website_root_config "${elevate[@]}" < "$work/original"; then
+        print_err "Apache rejected the change. Restored $APACHE_ROOT_CONF."
+        if [[ $reload_attempted == 1 ]] && ! "${elevate[@]}" "${reload[@]}"; then
+            print_err "Could not reload Apache with the restored configuration."
+        fi
+    else
+        trap - EXIT
+        print_err "Could not restore $APACHE_ROOT_CONF. Original configuration: $work/original"
+    fi
+    return 1
+)
+
+cmd_cli_website_root() {
+    local code=ok message="" destination="$CLI_PATH"
+    CLI_EXIT=0
+    if [[ $CLI_DRY == 1 ]]; then
+        CLI_EXIT=2; code=unsupported_flag
+        message="The website-root command accepts --path, --json and --quiet."
+    elif [[ $CLI_PATH_SET == 1 ]]; then
+        if [[ "$destination" == /* && "$destination" != *[[:cntrl:]]* ]]; then
+            destination=$(cd -P -- "$destination" 2>/dev/null && printf '%s.' "$PWD") || destination=""
+            destination="${destination%.}"
+        fi
+        case "$destination" in
+            /|*\"*|*\\*|*'$'*|*'*'*|*'?'*|*'['*|*[[:cntrl:]]*) destination="" ;;
+        esac
+        if [[ "$destination" != /* || ! -d "$destination" ]]; then
+            CLI_EXIT=2; code=invalid_path
+            message="Pass an existing absolute website directory with --path."
+        elif [[ ! -f "$CONFIG_FILE" || ! -r "$APACHE_ROOT_CONF" ]]; then
+            CLI_EXIT=3; code=not_installed
+            message="Install the phpup stack before changing its website root."
+        elif ! switch_elevation_ok; then
+            CLI_EXIT=4; code=elevation_required
+            message="Administrator privileges are required to configure Apache."
+        elif apply_website_root "$destination"; then
+            DOC_ROOT="$destination"
+        else
+            CLI_EXIT=1; code=configuration_failed
+            message="Could not set the Apache website root."
+        fi
+    fi
+    if [[ $CLI_JSON == 1 ]]; then
+        printf '{"schema":1,"ok":%s,"code":%s,"path":%s,"message":%s}\n' \
+            "$(jbool "$((CLI_EXIT == 0))")" "$(jstr "$code")" "$(jstr "$DOC_ROOT")" "$(jstr "$message")" >&3
+    elif [[ $CLI_EXIT != 0 ]]; then
+        print_err "$message"
+    elif [[ $CLI_QUIET == 0 ]]; then
+        printf '%s\n' "$DOC_ROOT" >&3
+    fi
+}
+
+cmd_dashboard_website_root() {
+    local CLI_PATH CLI_PATH_SET=1
+    printf 'Current website root: %s\n' "$DOC_ROOT"
+    read -r -p 'New absolute path (Enter to cancel): ' CLI_PATH || return
+    [[ -n "$CLI_PATH" ]] || return 0
+    cmd_cli_website_root 3>&1
+    read -r -p 'Press Enter to return to the dashboard...'
+}
+
 cmd_cli_usage() {
     [[ $CLI_QUIET == 1 ]] && { CLI_EXIT=0; return; }
     cat >&3 <<'USAGE'
@@ -5589,6 +6966,8 @@ Usage:
   phpup.sh switch [--to <target>] [--path <dir>] [--dry-run] [--list] [--add] [--json]
                                       hand ports 80/3306 to a foreign stack (XAMPP) or back;
                                       --add --path <dir> registers one without switching
+  phpup.sh website-root [--path <dir>] [--json]
+                                      show or change the directory served by Apache
   phpup.sh version                    print version
   phpup.sh help                       this text
 
@@ -5726,11 +7105,11 @@ switch_running_foreign_root() {
 }
 
 switch_boot_state() {
-    # What a hand-back should restore. apt records is-enabled. macOS has no
-    # start type that survives a stop (brew services unloads the job), so a
-    # marker is all that is needed.
+    # What a hand-back should restore. Linux (apt/pacman) records is-enabled.
+    # macOS has no start type that survives a stop (brew services unloads the
+    # job), so a marker is all that is needed.
     local svc="$1"
-    if [[ $USE_APT == 1 ]]; then
+    if [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]]; then
         systemctl is-enabled "$svc" 2>/dev/null || true
     else
         printf 'brew'
@@ -5738,14 +7117,16 @@ switch_boot_state() {
 }
 
 switch_disable_phpup_boot() {
-    [[ $USE_APT == 1 ]] || return 0
-    sudo systemctl disable apache2 >/dev/null 2>&1 || true
+    [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]] || return 0
+    local apache_unit="apache2"
+    [[ ${USE_PACMAN:-0} == 1 ]] && apache_unit="httpd"
+    sudo systemctl disable "$apache_unit" >/dev/null 2>&1 || true
     sudo systemctl disable mariadb >/dev/null 2>&1 || true
     # A refused disable used to look identical to a successful one. Read it back:
     # a service still enabled comes up at boot and fights the foreign stack for
     # the same two ports.
     local still_enabled=()
-    [[ "$(systemctl is-enabled apache2 2>/dev/null)" == "enabled" ]] && still_enabled+=("apache2")
+    [[ "$(systemctl is-enabled "$apache_unit" 2>/dev/null)" == "enabled" ]] && still_enabled+=("$apache_unit")
     [[ "$(systemctl is-enabled mariadb 2>/dev/null)" == "enabled" ]] && still_enabled+=("mariadb")
     if [[ ${#still_enabled[@]} -gt 0 ]]; then
         SW_WARN="$SW_WARN
@@ -5755,8 +7136,10 @@ ${still_enabled[*]} is still enabled at boot; it may start on the next reboot an
 
 switch_restore_phpup_boot() {
     local sa="$1" sm="$2"
-    [[ $USE_APT == 1 ]] || return 0
-    if [[ -n "$sa" && "$sa" != "disabled" ]]; then sudo systemctl enable apache2 >/dev/null 2>&1 || true; fi
+    [[ $USE_APT == 1 || ${USE_PACMAN:-0} == 1 ]] || return 0
+    local apache_unit="apache2"
+    [[ ${USE_PACMAN:-0} == 1 ]] && apache_unit="httpd"
+    if [[ -n "$sa" && "$sa" != "disabled" ]]; then sudo systemctl enable "$apache_unit" >/dev/null 2>&1 || true; fi
     if [[ -n "$sm" && "$sm" != "disabled" ]]; then sudo systemctl enable mariadb >/dev/null 2>&1 || true; fi
 }
 
@@ -5834,6 +7217,8 @@ cmd_cli_switch_to_foreign() {
         SW_STEPS="stop phpup apache and mariadb"
         if [[ $USE_APT == 1 ]]; then SW_STEPS="$SW_STEPS
 disable apache2 and mariadb at boot"; fi
+        if [[ ${USE_PACMAN:-0} == 1 ]]; then SW_STEPS="$SW_STEPS
+disable httpd and mariadb at boot"; fi
         if [[ $OSTYPE == darwin* ]]; then SW_STEPS="$SW_STEPS
 disable any launchd agent pointing at $FOREIGN_ROOT"; fi
         SW_STEPS="$SW_STEPS
@@ -5857,7 +7242,9 @@ start $alias apache and mariadb"
     # handover is about to disable. If it fails, stop now — before phpup's own
     # stack is switched off — or the user is left with a dead stack after the
     # next reboot and nothing on disk explaining why.
-    if ! foreign_registry_set "$alias" "$FOREIGN_ROOT" "$FOREIGN_KIND" "$(switch_boot_state apache2)" "$(switch_boot_state mariadb)"; then
+    local _sw_apache_unit="apache2"
+    [[ ${USE_PACMAN:-0} == 1 ]] && _sw_apache_unit="httpd"
+    if ! foreign_registry_set "$alias" "$FOREIGN_ROOT" "$FOREIGN_KIND" "$(switch_boot_state "$_sw_apache_unit")" "$(switch_boot_state mariadb)"; then
         switch_fail 1 action_failed "Could not write the stack registry at $FOREIGN_REGISTRY, so phpup's start types could not be recorded. Nothing was changed."
         return
     fi
@@ -6131,6 +7518,8 @@ parse_args() {
         case "$1" in
             status|start|stop|restart|switch|backup|restore|version|help)
                 CLI_VERB="$1"; CLI_MODE=1 ;;
+            website-root)
+                CLI_VERB="$1"; CLI_MODE=1 ;;
             --json|-Json|json) CLI_JSON=1 ;;
             --fast|-Fast|fast) CLI_FAST=1 ;;
             --quiet|-Quiet|quiet) CLI_QUIET=1 ;;
@@ -6150,8 +7539,8 @@ parse_args() {
             --add|-Add) CLI_ADD=1 ;;
             --remove|-Remove) CLI_REMOVE=1 ;;
             --to=*) CLI_TO="${1#*=}" ;;
-            --path|-Path) shift; CLI_PATH="${1:-}" ;;
-            --path=*) CLI_PATH="${1#*=}" ;;
+            --path|-Path) shift; CLI_PATH_SET=1; CLI_PATH="${1:-}" ;;
+            --path=*) CLI_PATH_SET=1; CLI_PATH="${1#*=}" ;;
             --dry-run|-DryRun) CLI_DRY=1 ;;
             --list|-List) CLI_LIST=1 ;;
             *)
@@ -6177,6 +7566,7 @@ run_cli() {
         switch)  cmd_cli_switch ;;
         backup)  cmd_cli_backup ;;
         restore) cmd_cli_restore ;;
+        website-root) cmd_cli_website_root ;;
         *)
             [[ $CLI_EXIT == 2 ]] || printf 'Unknown command: %s\n' "$CLI_VERB" >&2
             [[ $CLI_QUIET == 0 ]] && printf "Run 'phpup.sh help' for usage.\n" >&2
@@ -6187,7 +7577,7 @@ run_cli() {
 init_stack_env() {
     # Shared by the dashboard and CLI paths. The Intel notice writes a marker
     # file, so it stays out of CLI mode (status must not write to disk).
-    if [[ $USE_APT == 0 ]]; then
+    if [[ $USE_APT == 0 && ${USE_PACMAN:-0} == 0 ]]; then
         check_brew_path
         if brew --version &>/dev/null; then
             HOMEBREW=1
@@ -6201,6 +7591,7 @@ init_stack_env() {
     [[ $CLI_MODE == 0 ]] && intel_brew_notice
     migrate_config
     load_config
+    refresh_website_root
     detect_all
 }
 
@@ -6228,6 +7619,7 @@ main() {
         # (external changes — e.g. a fu switch in another terminal — can't
         # leave the Web Stack row stale)
         detect_all
+        refresh_website_root
         show_dashboard
 
         printf "${BOLD}==> Enter command:${RESET} "
@@ -6239,7 +7631,7 @@ main() {
             [iI]|[iI]nstall)
                 cmd_install
                 # Re-detect for dashboard refresh
-                if [[ $USE_APT == 0 ]]; then
+                if [[ $USE_APT == 0 && ${USE_PACMAN:-0} == 0 ]]; then
                     check_brew_path
                     if brew --version &>/dev/null; then
                         HOMEBREW=1
@@ -6252,7 +7644,7 @@ main() {
                 ;;
             [uU]|[uU]pdate)
                 cmd_update
-                if [[ $USE_APT == 0 ]]; then
+                if [[ $USE_APT == 0 && ${USE_PACMAN:-0} == 0 ]]; then
                     check_brew_path
                     if brew --version &>/dev/null; then
                         HOMEBREW=1
@@ -6289,6 +7681,9 @@ main() {
             [bB]|[bB]ackup)
                 cmd_backup
                 detect_all
+                ;;
+            [wW]|[wW]ebsite-root)
+                cmd_dashboard_website_root
                 ;;
             [dD]|[dD]elete)
                 cmd_delete

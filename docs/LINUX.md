@@ -1,35 +1,47 @@
 # phpup on Linux
 
-> Native apt-based web stack for Debian and Ubuntu (x86_64 + arm64).
-> Apache, PHP, MariaDB, and phpMyAdmin — installed, configured, and ready to use.
+> Native `apt` (Debian/Ubuntu) and `pacman` (Arch Linux / Omarchy) web stack.
+> Apache, PHP-FPM, MariaDB, and phpMyAdmin — installed, configured, and ready to use.
 
 ## Prerequisites
 
-- **Debian or Ubuntu** (including WSL2)
+- **Debian or Ubuntu** (including WSL2) — uses `apt`
+- **Arch Linux or Omarchy** — uses `pacman`
 - **sudo access** — phpup installs system packages and writes to `/etc`
 - **curl** — installed automatically if missing
 
 ## Quick Start
 
+### Debian / Ubuntu
+
 ```bash
 if ! command -v curl &> /dev/null; then sudo apt install -y curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
 ```
 
-The script auto-detects Linux and uses native `apt` package management. After launching, press **I** to install. On subsequent runs the script remembers your setup and goes straight to the dashboard.
+### Arch Linux / Omarchy
+
+```bash
+if ! command -v curl &> /dev/null; then sudo pacman -S --needed --noconfirm curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
+```
+
+The script auto-detects your Linux distribution and uses the native package manager (`apt` on Debian/Ubuntu, `pacman` on Arch/Omarchy). After launching, press **I** to install. On subsequent runs the script remembers your setup and goes straight to the dashboard.
 
 ## Architecture
 
-phpup on Linux uses **apt** — the system package manager. No Homebrew, no third-party package managers. The script auto-detects the platform at runtime and installs everything through `apt`:
+phpup on Linux uses the system package manager directly — no Homebrew, no third-party package managers. The script auto-detects the platform at runtime:
 
-| Backend | Package manager | Platforms |
-|---------|:--------------:|-----------|
-| apt | `apt-get` / `dpkg` | Debian, Ubuntu (native + WSL2) |
+| Backend | Package manager | Platforms | Apache unit | Web user |
+|---------|:--------------:|-----------|:-----------:|:--------:|
+| apt | `apt-get` / `dpkg` | Debian, Ubuntu (native + WSL2) | `apache2` | `www-data` |
+| pacman | `pacman` | Arch Linux, Omarchy (and Arch derivatives) | `httpd` | `http` |
 
-PHP is served through **Apache + PHP-FPM** (`mod_proxy_fcgi` → `phpX.Y-fpm`), not the legacy `mod_php` Apache module. phpup migrates existing `mod_php` stacks automatically on the next version switch.
+PHP is served through **Apache + PHP-FPM** (`mod_proxy_fcgi`), not the legacy `mod_php` Apache module. On apt it routes to `phpX.Y-fpm` (`/run/php/phpX.Y-fpm.sock`); on Arch/Omarchy it routes to `php-fpm` (`/run/php-fpm/php-fpm.sock`) or `php-fpm-legacy` (`/run/php-fpm-legacy/php-fpm.sock`). phpup migrates existing `mod_php` stacks automatically on the next version switch.
 
-> **Why apt, not Homebrew on Linux?** Homebrew on Linux ARM64 has poor bottle coverage. Homebrew on Linux is unofficial and fragile for production-grade services. apt is the native package manager with full ARM64 support and reliable package availability.
+> **Why native packages, not Homebrew on Linux?** Homebrew on Linux ARM64 has poor bottle coverage and is unofficial and fragile for system services. `apt` and `pacman` are the native package managers with reliable binary package availability and full systemd integration.
 
 ## What Gets Installed
+
+### Debian / Ubuntu (`apt`)
 
 | Component   | apt Package(s)                                    | Config Location                        |
 | ----------- | ------------------------------------------------- | -------------------------------------- |
@@ -43,6 +55,25 @@ phpup adds two external apt repositories for the latest versions:
 - **[MariaDB.org](https://mariadb.org/download/)** — provides the latest stable MariaDB series instead of the distro default
 
 Both repos support `x86_64` and `arm64`.
+
+### Arch Linux / Omarchy (`pacman`)
+
+Arch official repositories already carry current rolling releases — no third-party repositories are needed:
+
+| Component   | pacman Package(s)                                 | Config Location                        |
+| ----------- | ------------------------------------------------- | -------------------------------------- |
+| **Apache**  | `apache` (`httpd.service`)                        | `/etc/httpd/conf/httpd.conf` + `/etc/httpd/conf/conf.d/` |
+| **MariaDB** | `mariadb` (rolling latest; also detects `mariadb-lts`) | `/etc/my.cnf.d/99-phpup.cnf` |
+| **PHP**     | `php`, `php-fpm`, `php-gd`, `php-sqlite`, `php-sodium` (and `php-legacy*` for `fu` switching) | `/etc/php/php.ini` (or `/etc/php-legacy/php.ini`) |
+| **phpMyAdmin** | Tarball from [phpmyadmin.net](https://www.phpmyadmin.net/) (fallback: `phpmyadmin`) | `/etc/phpmyadmin/conf.d/phpup.php` |
+
+#### Arch & Omarchy specifics
+
+- **Systemd hardening drop-ins:** Arch's stock `httpd.service`, `php-fpm.service`, `php-fpm-legacy.service`, and `mariadb.service` ship `ProtectHome=on`/`true`. Rather than editing package-owned units under `/usr/lib/systemd/system/`, phpup writes drop-in overrides under `/etc/systemd/system/<unit>.service.d/phpup.conf` (`ProtectHome=off`/`false` and `ReadWritePaths`) so Apache, PHP-FPM, and MariaDB can serve `~/phpup/www` and write `~/phpup/sessions`, `~/phpup/logs`, and `/var/lib/phpmyadmin/tmp`. All phpup drop-ins are removed cleanly on Delete (`D`).
+- **MariaDB initialization:** Arch does not initialize `/var/lib/mysql` at package install time; phpup runs `mariadb-install-db --user=mysql --basedir=/usr --datadir=/var/lib/mysql` automatically when `/var/lib/mysql` is empty (and never wipes an existing populated data directory).
+- **Rolling-release updates (`U`):** Update checks use `checkupdates` (when installed) so `/var/lib/pacman/sync` is never synced without upgrading. Applying updates runs a full system upgrade (`pacman -Syu` — never a partial `-Sy <pkg>` upgrade) so shared libraries stay in sync. On Omarchy, upgrades delegate to `omarchy-update-pacman` so systemd upgrades run in a PID 1 scope and cannot terminate the transaction.
+- **Omarchy `mise` PHP shims:** If you previously installed PHP through `omarchy-install-dev-env` (`~/.local/share/mise/shims/php`), phpup ignores the mise shim during stack detection (`pacman -Qo` ownership check) and notifies you in `manage_path` if the shim shadows `/usr/bin/php` on `PATH`.
+- **PHP switching (`fu`):** Switches between Arch's co-installable official slots (`php` current and `php-legacy` LTS) — installing missing packages, updating `/etc/httpd/conf/conf.d/phpup-php-fpm.conf`, toggling `php-fpm` ↔ `php-fpm-legacy`, and managing a `/usr/local/bin/php` symlink for `php-legacy` (leaving `/usr/bin/php` untouched for pacman), with full automatic rollback on failure.
 
 ## Directory Layout
 
@@ -67,6 +98,18 @@ System paths (managed by apt):
 /usr/share/phpmyadmin/              # phpMyAdmin web files
 /var/lib/mysql/                     # MariaDB data directory
 ~/phpup/config.json                # phpup persistent config (co-located with stack)
+
+System paths (managed by pacman on Arch / Omarchy):
+/etc/httpd/conf/httpd.conf                       # Apache configuration
+/etc/httpd/conf/conf.d/phpup-php-fpm.conf        # Apache ↔ FPM wiring
+/etc/httpd/conf/conf.d/phpup-phpmyadmin.conf     # phpMyAdmin alias
+/etc/php/php.ini (or /etc/php-legacy/php.ini)    # PHP configuration (CLI + FPM)
+/etc/my.cnf.d/99-phpup.cnf                       # MariaDB log override
+/etc/systemd/system/{httpd,mariadb,php-fpm}.service.d/phpup.conf  # ProtectHome drop-ins
+/etc/phpmyadmin/conf.d/phpup.php                 # phpMyAdmin overrides
+/var/lib/phpmyadmin/tmp/                         # phpMyAdmin template cache
+/usr/share/phpmyadmin/                           # phpMyAdmin web files
+/var/lib/mysql/                                  # MariaDB data directory
 ```
 
 ## What the Installer Configures

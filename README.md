@@ -41,8 +41,16 @@ irm https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup-boot.ps1 | iex
 
 ### Linux
 
+**Debian / Ubuntu (apt):**
+
 ```bash
 if ! command -v curl &> /dev/null; then sudo apt install -y curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
+```
+
+**Arch Linux / Omarchy (pacman):**
+
+```bash
+if ! command -v curl &> /dev/null; then sudo pacman -S --needed --noconfirm curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
 ```
 
 After launching, press **I** to install. On subsequent runs the script remembers your setup and goes straight to the dashboard.
@@ -53,7 +61,7 @@ After launching, press **I** to install. On subsequent runs the script remembers
 | -------- | ------------------------------ | ------------------------------------------------------------------- | --------- | ---------------------------------- |
 | Windows  | x64 (+ ARM64 via emulation)    | Direct binary downloads                                             | ✅ Stable | [docs/WINDOWS.md](docs/WINDOWS.md) |
 | macOS    | x86_64 + arm64                 | [Homebrew](https://brew.sh) / [MacPorts](https://www.macports.org/) | ✅ Stable | [docs/MACOS.md](docs/MACOS.md)     |
-| Linux    | x86_64 + arm64                 | apt (Debian/Ubuntu/WSL2)                                            | ✅ Stable | [docs/LINUX.md](docs/LINUX.md)     |
+| Linux    | x86_64 + arm64                 | apt (Debian/Ubuntu/WSL2) / pacman (Arch/Omarchy)                    | ✅ Stable | [docs/LINUX.md](docs/LINUX.md)     |
 
 ## Special mention on macOS backends for Apple silicon and Intel Macs
 
@@ -171,6 +179,7 @@ Every verb accepts flags, so a GUI, tray app or CI job can drive phpup without t
 phpup status [--json] [--fast] [--watch N] [--quiet]
 phpup start|stop|restart [--json] [--quiet]
 phpup backup [--json] [--quiet]
+phpup website-root [--path <dir>] [--json]
 phpup switch [--to <stack>] [--add --path <dir>] [--list] [--dry-run] [--json]
 phpup version
 phpup help
@@ -192,6 +201,23 @@ non-interactive modes. `switch` is implemented now: released on both platforms i
 and `backup` alongside it.
 The full contract — schema, stream rules, semantics — is in
 [`docs/CLI.md`](docs/CLI.md).
+
+### Choosing your website directory
+
+On macOS and Linux, press `W` in the dashboard or run these commands
+against an installed phpup stack:
+
+```bash
+phpup website-root
+phpup website-root --path "$HOME/Projects/My Site/public"
+phpup website-root --path "$HOME/phpup/www"
+```
+
+The first command shows the current directory. The second serves the example
+project at http://localhost/ and the third restores the default. Use an existing
+directory that Apache can read, with parent directories it can traverse. phpup
+saves the choice in Apache's configuration and reloads Apache if it's running.
+Your website files stay where they are.
 
 ### Handing the ports to XAMPP and back
 
@@ -221,8 +247,8 @@ phpup doesn't hardcode version numbers. Every install and update dynamically res
 
 | Component      | Source                                                                                     | Method                                                          |
 | -------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| **Apache**     | [Apache Lounge](https://www.apachelounge.com/download/) / apt / brew / port                | Windows: scrapes download page. Mac/Linux: package manager      |
-| **PHP**        | [windows.php.net](https://windows.php.net) / [ondrej](https://deb.sury.org/) / brew / port | Windows: queries `releases.json`. Mac/Linux: package manager    |
+| **Apache**     | [Apache Lounge](https://www.apachelounge.com/download/) / apt / pacman / brew / port                | Windows: scrapes download page. Mac/Linux: package manager      |
+| **PHP**        | [windows.php.net](https://windows.php.net) / [ondrej](https://deb.sury.org/) / Arch repos / brew / port | Windows: queries `releases.json`. Mac/Linux: package manager    |
 | **MariaDB**    | [mariadb.org](https://mariadb.org)                                                         | REST API, sorts by support policy (Rolling > LTS), then version |
 | **phpMyAdmin** | [phpmyadmin.net](https://www.phpmyadmin.net)                                               | Latest stable release                                           |
 

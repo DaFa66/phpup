@@ -122,5 +122,20 @@ eq 'existing brew stack wins on Intel'          "0/1" "$(run "" "" x86_64 "$TMP/
 eq 'no stacks -> ports on Intel'                "1/0" "$(run "" "" x86_64 "$TMP/empty")"
 eq 'Apple silicon defaults to brew'             "0/0" "$(run "" "" arm64 "$TMP/brew")"
 
+printf '\nLinux backend overrides (pacman / arch / apt):\n'
+run_linux() {
+    PHPPUP_BACKEND="$1"
+    USE_APT="$2"
+    USE_PACMAN="$3"
+    USE_PORTS=0
+    HTTPD_USER=""
+    detect_backend
+    printf '%s/%s/%s' "$USE_APT" "$USE_PACMAN" "$HTTPD_USER"
+}
+eq 'env pacman selects pacman + http user'     "0/1/http"     "$(run_linux pacman 1 0)"
+eq 'env arch alias selects pacman + http user' "0/1/http"     "$(run_linux arch 1 0)"
+eq 'env apt selects apt + www-data user'       "1/0/www-data" "$(run_linux apt 0 1)"
+eq 'default pacman sticks when no env set'     "0/1/"         "$(run_linux "" 0 1)"
+
 printf '\nRESULT: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
