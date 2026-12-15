@@ -41,17 +41,11 @@ irm https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup-boot.ps1 | iex
 
 ### Linux
 
-**Debian / Ubuntu (apt):**
-
 ```bash
-if ! command -v curl &> /dev/null; then sudo apt install -y curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
+if ! command -v curl &> /dev/null; then if command -v apt &> /dev/null; then sudo apt install -y curl; else sudo pacman -S --needed --noconfirm curl; fi; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
 ```
 
-**Arch Linux / Omarchy (pacman):**
-
-```bash
-if ! command -v curl &> /dev/null; then sudo pacman -S --needed --noconfirm curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
-```
+Works on Debian, Ubuntu, Arch Linux and Omarchy; the script detects `apt` or `pacman` automatically.
 
 After launching, press **I** to install. On subsequent runs the script remembers your setup and goes straight to the dashboard.
 

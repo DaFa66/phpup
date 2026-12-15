@@ -12,16 +12,8 @@
 
 ## Quick Start
 
-### Debian / Ubuntu
-
 ```bash
-if ! command -v curl &> /dev/null; then sudo apt install -y curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
-```
-
-### Arch Linux / Omarchy
-
-```bash
-if ! command -v curl &> /dev/null; then sudo pacman -S --needed --noconfirm curl; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
+if ! command -v curl &> /dev/null; then if command -v apt &> /dev/null; then sudo apt install -y curl; else sudo pacman -S --needed --noconfirm curl; fi; fi && source <(curl -fsSL https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh)
 ```
 
 The script auto-detects your Linux distribution and uses the native package manager (`apt` on Debian/Ubuntu, `pacman` on Arch/Omarchy). After launching, press **I** to install. On subsequent runs the script remembers your setup and goes straight to the dashboard.
@@ -349,7 +341,7 @@ On Debian, the `php-fpm` systemd unit ships `ProtectSystem=full`, which makes `/
 The `$cfg['blowfish_secret']` was missing. Re-run the install (press **I**) or configure — phpup writes a stable secret to `/etc/phpmyadmin/conf.d/phpup.php` so PMA cookies survive restarts.
 
 **"command not found: curl" on first run:**
-The Quick Start command already handles this (`sudo apt install -y curl` on Debian/Ubuntu, `sudo pacman -S --needed --noconfirm curl` on Arch). If you downloaded the script directly, install curl first with the same command.
+The Quick Start command already handles this, installing curl with `apt` or `pacman` depending on the system. If you downloaded the script directly, install curl first with the same package manager.
 
 ## Support
 
