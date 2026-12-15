@@ -48,7 +48,8 @@ trap 'rm -rf "$TMP"' EXIT
 WANTED="pacman_pkg_version detect_apache detect_mariadb php_via_apache
 fpm_socket fpm_unit_name apache_fpm_conf fpm_versions_installed
 fpm_active_version pacman_fpm_display_version summarize_pacman_outdated
-pacman_php_pkgs pacman_sysupgrade apache_proc_name service_names
+pacman_php_pkgs pacman_php_ready enable_php_extension_pacman
+pacman_sysupgrade apache_proc_name service_names
 switch_boot_state switch_disable_phpup_boot switch_restore_phpup_boot"
 
 : > "$TMP/lib.sh"
@@ -77,15 +78,19 @@ CALL_LOG=""
 pacman() {
     case "$1" in
         -Q)
-            local pkg="$2" line
-            while IFS= read -r line; do
-                [[ -z "$line" ]] && continue
-                if [[ "${line%% *}" == "$pkg" ]]; then
-                    printf '%s\n' "$line"
-                    return 0
-                fi
-            done <<< "$FAKE_INSTALLED"
-            return 1
+            shift
+            local pkg line found
+            for pkg in "$@"; do
+                found=0
+                while IFS= read -r line; do
+                    if [[ "${line%% *}" == "$pkg" ]]; then
+                        printf '%s\n' "$line"
+                        found=1
+                        break
+                    fi
+                done <<< "$FAKE_INSTALLED"
+                [[ $found == 1 ]] || return 1
+            done
             ;;
         *)
             CALL_LOG="${CALL_LOG}|pacman $*"
@@ -182,6 +187,51 @@ eq 'active FPM falls back to installed slot' "$(fpm_active_version)" 'php'
 printf '\nPHP slot package lists:\n'
 eq 'php slot packages'        "$(pacman_php_pkgs php)"        'php php-fpm php-gd php-sqlite php-sodium'
 eq 'php-legacy slot packages' "$(pacman_php_pkgs php-legacy)" 'php-legacy php-legacy-fpm php-legacy-gd php-legacy-sqlite php-legacy-sodium'
+
+for slot in php php-legacy; do
+    FAKE_INSTALLED="$slot 8.5.13-1"
+    if pacman_php_ready "$slot"; then bad "$slot CLI-only is incomplete" complete partial
+    else ok "$slot CLI-only is incomplete"; fi
+    FAKE_INSTALLED=$(pacman_php_pkgs "$slot" | tr ' ' '\n' | sed 's/$/ 8.5.13-1/')
+    if pacman_php_ready "$slot"; then ok "$slot with FPM and extensions is complete"
+    else bad "$slot with FPM and extensions is complete" partial complete; fi
+done
+
+# The Arch configuration path uses GNU sed.
+if sed --version >/dev/null 2>&1; then
+    ini="$TMP/php.ini"
+    printf ';   extension=mysqli\n;extension=mysqli\n;extension=mysqlnd\n' > "$ini"
+    enable_php_extension_pacman "$ini" mysqli
+    enable_php_extension_pacman "$ini" mysqli
+    eq 'enables mysqli once and preserves the example' "$(cat "$ini")"         $';   extension=mysqli\nextension=mysqli\n;extension=mysqlnd'
+    printf 'extension=mysqli\nextension = "mysqli.so"\n' > "$ini"
+    enable_php_extension_pacman "$ini" mysqli
+    eq 'repairs previously duplicated active entries' "$(cat "$ini")" 'extension=mysqli'
+fi
+
+printf '\nphpMyAdmin tarball validation:\n'
+(
+    source <(sed -n '/^install_pma_tarball() (/,/^)/p' phpup.sh)
+    print_info() { :; }
+    print_err() { :; }
+    curl() { cp "$archive" "${@: -1}"; }
+
+    archive="$TMP/broken.tar.gz"
+    printf invalid > "$archive"
+    mkdir "$TMP/pma"
+    printf previous > "$TMP/pma/index.php"
+    if install_pma_tarball 1 "$TMP/pma" 2>/dev/null; then exit 1; fi
+    if install_pma_tarball 1 "$TMP/missing-pma" 2>/dev/null; then exit 1; fi
+    [[ $(cat "$TMP/pma/index.php") == previous && ! -e "$TMP/missing-pma" ]] || exit 1
+
+    mkdir -p "$TMP/archive/phpMyAdmin-1-all-languages"
+    printf replacement > "$TMP/archive/phpMyAdmin-1-all-languages/index.php"
+    tar -czf "$archive" -C "$TMP/archive" phpMyAdmin-1-all-languages || exit 1
+    install_pma_tarball 1 "$TMP/pma" || exit 1
+    [[ $(cat "$TMP/pma/index.php") == replacement &&
+        $(cat "$TMP/pma/phpup-version.txt") == 1 && ! -e "$TMP/pma.phpup-stage" ]]
+)
+eq 'rejects invalid archives and replaces a validated installation' "$?" 0
 
 # ---- Outdated package summary --------------------------------------------
 printf '\nOutdated package grouping (checkupdates / pacman -Qu):\n'

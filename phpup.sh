@@ -695,15 +695,17 @@ detect_phpmyadmin() {
             PHPMYADMIN_VERSION=""
         fi
     elif [[ ${USE_PACMAN:-0} == 1 ]]; then
-        if [[ -f /usr/share/phpmyadmin/phpup-version.txt ]]; then
+        local dir
+        dir=$(pma_path)
+        PHPMYADMIN=0
+        PHPMYADMIN_VERSION=""
+        if [[ -f "$dir/index.php" && -f "$dir/phpup-version.txt" ]]; then
+            PHPMYADMIN_VERSION=$(cat "$dir/phpup-version.txt")
             PHPMYADMIN=1
-            PHPMYADMIN_VERSION=$(cat /usr/share/phpmyadmin/phpup-version.txt)
-        elif pacman -Q phpmyadmin &>/dev/null; then
-            PHPMYADMIN=1
+        elif [[ "$dir" == /usr/share/webapps/phpMyAdmin && -f "$dir/index.php" ]] &&
+            pacman -Q phpmyadmin &>/dev/null; then
             PHPMYADMIN_VERSION=$(pacman_pkg_version phpmyadmin)
-        else
-            PHPMYADMIN=0
-            PHPMYADMIN_VERSION=""
+            PHPMYADMIN=1
         fi
     elif [[ $USE_PORTS == 1 ]]; then
         if [[ -f "${PMA_DIR}/phpup-version.txt" ]]; then
@@ -1136,6 +1138,7 @@ stack_kill() {
 }
 
 detect_all() {
+    STACK=0
     if [[ $USE_APT == 0 ]] && [[ ${USE_PACMAN:-0} == 0 ]] && [[ $HOMEBREW == 0 ]] && [[ $MACPORTS == 0 ]]; then
         return
     fi
@@ -1145,6 +1148,13 @@ detect_all() {
     detect_phpmyadmin
 
     if [[ $APACHE == 1 && $MARIADB == 1 && $PHP == 1 && $PHPMYADMIN == 1 ]]; then
+        if [[ ${USE_PACMAN:-0} == 1 ]]; then
+            pacman_php_ready "$(pacman_php_slot || echo php)" || return 0
+            local pma_conf="/etc/httpd/conf/conf.d/phpup-phpmyadmin.conf"
+            if [[ -f "$pma_conf" ]] && ! grep -Fxq "Alias /phpmyadmin \"$(pma_path)\"" "$pma_conf"; then
+                return 0
+            fi
+        fi
         STACK=1
     fi
 }
@@ -1844,7 +1854,7 @@ show_dashboard() {
         printf "${CYAN}${UNDERLINE}R${RESET}${CYAN}estart${RESET}  Restart all services.\n"
         printf "${CYAN}${UNDERLINE}S${RESET}${CYAN}tart${RESET}    Start / Stop services.\n"
         printf "${CYAN}${UNDERLINE}B${RESET}${CYAN}ackup${RESET}   Back up all databases and users to an SQL file.\n"
-        printf "${CYAN}${UNDERLINE}W${RESET}${CYAN}ebsite-root${RESET}  Change the directory Apache serves.\n"
+        printf "${CYAN}${UNDERLINE}W${RESET}${CYAN}eb root${RESET} Change the directory Apache serves.\n"
         printf "${CYAN}${UNDERLINE}D${RESET}${CYAN}elete${RESET}   Delete the web stack.\n"
     fi
     printf "${CYAN}${UNDERLINE}Q${RESET}${CYAN}uit${RESET}     Quit this application.\n"
@@ -2503,7 +2513,7 @@ EOF
 
     # PHP-FPM integration — Apache proxies .php to the active FPM socket
     local fpm_slot
-    fpm_slot=$(fpm_active_version || pacman_php_slot || true)
+    fpm_slot=$(pacman_php_slot || fpm_active_version || true)
     if [[ -n "$fpm_slot" ]]; then
         wire_apache_fpm "$fpm_slot"
     fi
@@ -2751,6 +2761,23 @@ configure_php_apt() {
 }
 
 # ---- PHP Configuration (pacman — Arch / Omarchy) ------------
+enable_php_extension_pacman() {
+    local ini="$1" ext="$2"
+    local active="^[[:space:]]*extension[[:space:]]*=[[:space:]]*(${ext}(\\.so)?|\"${ext}(\\.so)?\")([[:space:]]|;|$)"
+    local stock="^;extension=${ext}([[:space:]]|;|$)"
+    if grep -qE "$active" "$ini"; then
+        # Older installs could activate both the example and the real entry.
+        # Retain the first active directive and leave the comments alone.
+        if [[ $(grep -cE "$active" "$ini") -gt 1 ]]; then
+            sudo sed -i -E "0,/${active}/b; /${active}/d" "$ini"
+        fi
+    elif grep -qE "$stock" "$ini"; then
+        sudo sed -i -E "0,/${stock}/{s/^${stock}/extension=${ext}\\1/;}" "$ini"
+    else
+        printf 'extension=%s\n' "$ext" | sudo tee -a "$ini" > /dev/null
+    fi
+}
+
 configure_php_pacman() {
     local slot="${1:-}"
     [[ -z "$slot" ]] && slot=$(pacman_php_slot || fpm_active_version || echo "php")
@@ -2789,11 +2816,7 @@ configure_php_pacman() {
             continue
         fi
         if [[ -n "$ext_dir" && -f "${ext_dir}/${ext}.so" ]]; then
-            if grep -qE "^;[[:space:]]*extension=${ext}([[:space:]]|$)" "$php_ini" 2>/dev/null; then
-                sudo sed -i -E "s|^;[[:space:]]*extension=${ext}|extension=${ext}|" "$php_ini" 2>/dev/null || true
-            elif ! grep -qE "^[[:space:]]*extension=${ext}([[:space:]]|$)" "$php_ini" 2>/dev/null; then
-                echo "extension=${ext}" | sudo tee -a "$php_ini" > /dev/null
-            fi
+            enable_php_extension_pacman "$php_ini" "$ext" || return 1
         fi
     done
     print_ok "Enabled PHP extensions (${slot})"
@@ -3502,6 +3525,10 @@ configure_phpmyadmin_pacman() {
 
     local pma_dir
     pma_dir=$(pma_path)
+    if [[ ! -f "$pma_dir/index.php" ]]; then
+        print_err "phpMyAdmin entry point is missing at $pma_dir"
+        return 1
+    fi
 
     # Use conf.d override — works across all phpMyAdmin versions without fragile sed
     local pma_override="/etc/phpmyadmin/conf.d/phpup.php"
@@ -3838,7 +3865,13 @@ cmd_install() {
         local pkgs_to_install=()
         [[ $APACHE == 0 ]] && pkgs_to_install+=(apache)
         [[ $MARIADB == 0 ]] && pkgs_to_install+=(mariadb)
-        [[ $PHP == 0 ]] && pkgs_to_install+=(php php-fpm php-gd php-sqlite php-sodium)
+        local php_slot
+        php_slot=$(pacman_php_slot || echo php)
+        if ! pacman_php_ready "$php_slot"; then
+            local -a slot_packages
+            read -r -a slot_packages <<< "$(pacman_php_pkgs "$php_slot")"
+            pkgs_to_install+=("${slot_packages[@]}")
+        fi
         if [[ ${#pkgs_to_install[@]} -gt 0 ]]; then
             # Never run partial `-Sy <pkg>` upgrades on Arch/Omarchy: install from
             # the current sync DB first, and only fall back to a full `-Syu` if
@@ -3849,8 +3882,13 @@ cmd_install() {
             fi
             pacman -Q apache &>/dev/null && APACHE=1
             { pacman -Q mariadb &>/dev/null || pacman -Q mariadb-lts &>/dev/null; } && MARIADB=1
-            { pacman -Q php &>/dev/null || pacman -Q php-legacy &>/dev/null; } && PHP=1
         fi
+        if ! pacman_php_ready "$php_slot"; then
+            print_err "Required PHP packages for $php_slot are missing. Run Install again to retry."
+            read -r -p "Press Enter to return to the dashboard..."
+            return 1
+        fi
+        detect_php
         if [[ $PHPMYADMIN == 0 ]]; then
             local pma_latest
             pma_latest=$(latest_pma_version)
@@ -3858,7 +3896,7 @@ cmd_install() {
                 PHPMYADMIN=1
             else
                 print_warn "phpMyAdmin tarball download failed — falling back to pacman package"
-                sudo pacman -S --needed --noconfirm phpmyadmin && PHPMYADMIN=1
+                sudo pacman -S --noconfirm phpmyadmin && detect_phpmyadmin
             fi
         fi
 
@@ -3965,7 +4003,11 @@ cmd_install() {
 
     # Start services
     printf "\n"
-    start_services || print_warn "Services did not start — see the messages above"
+    local install_services_ok=1
+    start_services || {
+        install_services_ok=0
+        print_warn "Services did not start — see the messages above"
+    }
 
     # Detect versions post-install
     detect_all
@@ -3974,7 +4016,7 @@ cmd_install() {
     save_config "$BASE_DIR" "$APACHE_VERSION" "$MARIADB_VERSION" "$PHP_VERSION" "$PHPMYADMIN_VERSION"
 
     # Installation result
-    if [[ $STACK == 1 ]]; then
+    if [[ $STACK == 1 && ( ${USE_PACMAN:-0} != 1 || $install_services_ok == 1 ) ]]; then
         printf "\n"
         print_ok "INSTALLATION COMPLETE!"
         printf "\n"
@@ -4127,27 +4169,18 @@ cmd_update() {
         else
             all_updates=$(pacman -Qu 2>/dev/null || true)
         fi
-        outdated=$(printf '%s\n' "$all_updates" | grep -E '^(apache|mariadb|mariadb-lts|php|php-legacy|phpmyadmin) ' || true)
-
-        # Also check if PHP is currently on php-legacy while newer `php` is in repos
-        local cur_slot switch_msg="" php_new_ver="" php_cur_ver=""
-        cur_slot=$(pacman_php_slot || echo "php")
-        if [[ "$cur_slot" == "php-legacy" ]]; then
-            php_new_ver=$(pacman -Si php 2>/dev/null | awk '/^Version/{print $3; exit}' | sed 's/^[0-9]*://; s/-.*//')
-            php_cur_ver=$("$(pacman_php_bin)" -r 'echo PHP_VERSION;' 2>/dev/null || pacman_pkg_version php-legacy)
-            if [[ -n "$php_new_ver" && -n "$php_cur_ver" ]]; then
-                switch_msg="PHP ${php_cur_ver} (php-legacy) → ${php_new_ver} (php)"
-            fi
-        fi
+        outdated=$(printf '%s\n' "$all_updates" | grep -E '^(apache|mariadb|mariadb-lts|php(-[^ ]+)?|phpmyadmin) ' || true)
 
         # Check for newer phpMyAdmin tarball
-        local pma_latest pma_update_msg=""
-        pma_latest=$(latest_pma_version)
+        local pma_latest="" pma_update_msg=""
+        if [[ "$(pma_path)" == /usr/share/phpmyadmin && -f /usr/share/phpmyadmin/phpup-version.txt ]]; then
+            pma_latest=$(latest_pma_version)
+        fi
         if [[ -n "$pma_latest" && -n "$PHPMYADMIN_VERSION" && "$PHPMYADMIN_VERSION" != "$pma_latest" ]]; then
             pma_update_msg="phpMyAdmin ${PHPMYADMIN_VERSION} → ${pma_latest}"
         fi
 
-        if [[ -z "$outdated" && -z "$switch_msg" && -z "$pma_update_msg" ]]; then
+        if [[ -z "$outdated" && -z "$pma_update_msg" ]]; then
             print_ok "All stack components are up to date"
             printf "\n"
             read -r -p "Press Enter to continue..."
@@ -4155,7 +4188,6 @@ cmd_update() {
         fi
 
         printf "\n${CYAN}Updates available:${RESET}\n"
-        [[ -n "$switch_msg" ]] && printf "  %s\n" "$switch_msg"
         if [[ -n "$outdated" ]]; then
             local fam label oldv newv cnt plural
             while IFS='|' read -r fam oldv newv cnt; do
@@ -4179,7 +4211,11 @@ cmd_update() {
         fi
         printf "\n"
 
-        printf "${BOLD}Apply these updates? [y/N]:${RESET} "
+        if [[ -n "$outdated" ]]; then
+            printf "${BOLD}Apply these updates and run a full system upgrade (pacman -Syu)? [y/N]:${RESET} "
+        else
+            printf "${BOLD}Apply these updates? [y/N]:${RESET} "
+        fi
         read -r confirm
         if [[ "$confirm" != "y" && "$confirm" != "Y" && "$confirm" != "yes" && "$confirm" != "Yes" ]]; then
             print_info "Update cancelled."
@@ -4200,18 +4236,11 @@ cmd_update() {
             fi
         fi
 
-        if [[ -n "$switch_msg" ]]; then
-            print_info "Moving PHP from php-legacy to current php..."
-            if install_php_slot_pacman php; then
-                configure_php_pacman php
-                switch_fpm_pacman php || components_ok=0
-            else
-                components_ok=0
-            fi
-        fi
-
         if [[ -n "$pma_update_msg" ]]; then
-            install_pma_tarball "$pma_latest" /usr/share/phpmyadmin || print_warn "phpMyAdmin tarball upgrade failed"
+            install_pma_tarball "$pma_latest" /usr/share/phpmyadmin || {
+                print_warn "phpMyAdmin tarball upgrade failed"
+                components_ok=0
+            }
         fi
 
         detect_all
@@ -5211,53 +5240,50 @@ latest_pma_version() {
     curl -s https://www.phpmyadmin.net/home_page/version.txt 2>/dev/null | head -1 | tr -d '[:space:]'
 }
 
-install_pma_tarball() {
-    local version="$1"
-    local pma_dir="$2"    # backend-specific target: /usr/share, /opt/local/share, brew Cellar
-    local url="https://files.phpmyadmin.net/phpMyAdmin/${version}/phpMyAdmin-${version}-all-languages.tar.gz"
-    local tmp_dir="/tmp/phpup_pma_$$"
+install_pma_tarball() (
+    local version="$1" pma_dir="$2"
+    local archive_name="phpMyAdmin-${version}-all-languages"
+    local url="https://files.phpmyadmin.net/phpMyAdmin/${version}/${archive_name}.tar.gz"
+    local tmp_dir stage="" keep_stage=0
+    tmp_dir=$(mktemp -d) || return 1
+    trap 'rm -rf "$tmp_dir"; if [[ -n "$stage" && $keep_stage == 0 ]]; then sudo rm -rf "$stage"; fi' EXIT
 
     print_info "Downloading phpMyAdmin ${version}..."
-    mkdir -p "$tmp_dir"
-    if ! curl -fsSL --connect-timeout 30 "$url" -o "${tmp_dir}/phpmyadmin.tar.gz"; then
-        rm -rf "$tmp_dir"
-        return 1
-    fi
+    curl -fsSL --connect-timeout 30 "$url" -o "$tmp_dir/phpmyadmin.tar.gz" || return 1
 
-    # Remove old install
-    sudo rm -rf "$pma_dir"
-
-    # Extract. Check the result: a failed extract must not be recorded as an
-    # installed phpMyAdmin. (The Windows side had exactly this bug — a failed
-    # Expand-Archive still printed "[ OK ] extracted".)
     print_info "Extracting phpMyAdmin..."
-    sudo mkdir -p "$pma_dir"
-    if ! sudo tar -xzf "${tmp_dir}/phpmyadmin.tar.gz" -C "$tmp_dir"; then
-        print_err "phpMyAdmin extraction failed — the tarball may be truncated."
-        rm -rf "$tmp_dir"
+    if ! tar -xzf "$tmp_dir/phpmyadmin.tar.gz" -C "$tmp_dir" ||
+        [[ ! -f "$tmp_dir/$archive_name/index.php" ]]; then
+        print_err "phpMyAdmin archive is invalid or missing index.php."
         return 1
     fi
-    if ! sudo mv "${tmp_dir}/phpMyAdmin-${version}-all-languages"/* "$pma_dir/" 2>/dev/null; then
-        print_err "phpMyAdmin extraction produced no files for ${version}."
-        rm -rf "$tmp_dir"
+    printf '%s\n' "$version" > "$tmp_dir/$archive_name/phpup-version.txt" || return 1
+
+    # Stage beside the destination so the final rename stays on one filesystem.
+    # Preserve the old installation until a validated replacement is ready.
+    sudo mkdir -p "$(dirname "$pma_dir")" || return 1
+    if ! sudo mkdir "${pma_dir}.phpup-stage"; then
+        print_err "Could not stage phpMyAdmin at ${pma_dir}.phpup-stage."
         return 1
     fi
-    sudo mv "${tmp_dir}/phpMyAdmin-${version}-all-languages"/.* "$pma_dir/" 2>/dev/null || true
-
-    # Only stamp the version once something actually landed.
-    if [[ ! -f "$pma_dir/index.php" ]]; then
-        print_err "phpMyAdmin install is incomplete — ${pma_dir}/index.php is missing."
-        rm -rf "$tmp_dir"
+    stage="${pma_dir}.phpup-stage"
+    sudo cp -R "$tmp_dir/$archive_name" "$stage/new" || return 1
+    if [[ -e "$pma_dir" || -L "$pma_dir" ]]; then
+        sudo mv "$pma_dir" "$stage/previous" || return 1
+        keep_stage=1
+    fi
+    if ! sudo mv "$stage/new" "$pma_dir"; then
+        if [[ $keep_stage == 1 ]]; then
+            if sudo mv "$stage/previous" "$pma_dir"; then
+                keep_stage=0
+            else
+                print_err "Could not restore phpMyAdmin. Previous installation is at $stage/previous."
+            fi
+        fi
         return 1
     fi
-
-    # Write version file for detection
-    echo "$version" | sudo tee "$pma_dir/phpup-version.txt" > /dev/null
-
-    # Cleanup
-    rm -rf "$tmp_dir"
-    return 0
-}
+    keep_stage=0
+)
 
 # ---- MariaDB Repo Helpers ------------------------------------
 latest_mariadb_series() {
@@ -5498,6 +5524,12 @@ pacman_php_pkgs() {
     else
         echo "php php-fpm php-gd php-sqlite php-sodium"
     fi
+}
+
+pacman_php_ready() {
+    local -a packages
+    read -r -a packages <<< "$(pacman_php_pkgs "$1")"
+    pacman -Q "${packages[@]}" &>/dev/null
 }
 
 install_php_slot_pacman() {
@@ -6480,9 +6512,9 @@ pma_path() {
     if [[ $USE_APT == 1 ]]; then
         printf '/usr/share/phpmyadmin'
     elif [[ ${USE_PACMAN:-0} == 1 ]]; then
-        if [[ -d /usr/share/phpmyadmin ]]; then
+        if [[ -f /usr/share/phpmyadmin/index.php && -f /usr/share/phpmyadmin/phpup-version.txt ]]; then
             printf '/usr/share/phpmyadmin'
-        elif [[ -d /usr/share/webapps/phpMyAdmin ]]; then
+        elif [[ -f /usr/share/webapps/phpMyAdmin/index.php ]]; then
             printf '/usr/share/webapps/phpMyAdmin'
         else
             printf '/usr/share/phpmyadmin'
