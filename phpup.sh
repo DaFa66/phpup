@@ -7021,22 +7021,30 @@ cmd_cli_service() {
 }
 
 cmd_cli_apps() {
-    local directory name public count=0 separator=""
+    local directory name public entry count=0 separator=""
     [[ $CLI_JSON == 1 ]] && printf '{"schema":1,"apps":[' >&3
     for directory in "$DOC_ROOT"/*; do
         [[ -d "$directory" ]] || continue
         name="${directory##*/}"
         [[ "$name" != .* && "$name" != *[[:cntrl:]]* && ${#name} -le 255 ]] || continue
         public=false
-        if [[ ! -f "$directory/index.php" && ! -f "$directory/index.html" && ! -f "$directory/index.htm" ]]; then
+        entry=""
+        if [[ -f "$directory/index.php" || -f "$directory/index.html" ]]; then
+            :
+        elif [[ -f "$directory/index.htm" ]]; then
+            entry=index.htm
+        else
             [[ -f "$directory/public/index.php" || -f "$directory/public/index.html" || -f "$directory/public/index.htm" ]] || continue
             # Frameworks such as Trongate route to public/ from the project root.
-            if ! grep -qiE '^[[:space:]]*RewriteRule[[:space:]].*[[:space:]](\./)?public/' "$directory/.htaccess" 2>/dev/null; then
+            if [[ ! -f "$directory/public/index.php" && ! -f "$directory/public/index.html" ]]; then
+                public=true
+                entry=index.htm
+            elif ! grep -qiE '^[[:space:]]*RewriteRule[[:space:]].*[[:space:]](\./)?public/' "$directory/.htaccess" 2>/dev/null; then
                 public=true
             fi
         fi
         if [[ $CLI_JSON == 1 ]]; then
-            printf '%s{"name":%s,"public":%s}' "$separator" "$(jstr "$name")" "$public" >&3
+            printf '%s{"name":%s,"public":%s,"entry":%s}' "$separator" "$(jstr "$name")" "$public" "$(jstr "$entry")" >&3
             separator=,
         elif [[ $CLI_QUIET == 0 ]]; then
             printf '%s\n' "$name" >&3
@@ -7114,9 +7122,13 @@ cmd_cli_lifecycle() {
         return
     fi
 
-    local before_a before_m
+    local before_a before_m before_php=0 after_php=0 separate_php=0
     before_a=$(svc_running_flag apache)
     before_m=$(svc_running_flag mariadb)
+    if ! php_via_apache; then
+        separate_php=1
+        before_php=$(svc_running_flag php)
+    fi
 
     if [[ "$action" == "start" || "$action" == "restart" ]]; then
         local busy_port
@@ -7131,21 +7143,22 @@ cmd_cli_lifecycle() {
     fi
 
     case "$action" in
-        start)   [[ $before_a == 1 && $before_m == 1 ]] || start_services ;;
-        stop)    [[ $before_a == 1 || $before_m == 1 ]] && stop_services ;;
+        start)   [[ $before_a == 1 && $before_m == 1 && $before_php == "$separate_php" ]] || start_services ;;
+        stop)    [[ $before_a == 1 || $before_m == 1 || $before_php == 1 ]] && stop_services ;;
         restart) stop_services; sleep 1; start_services ;;
     esac
 
     local after_a after_m changed ok
     after_a=$(svc_running_flag apache)
     after_m=$(svc_running_flag mariadb)
+    [[ $separate_php == 0 ]] || after_php=$(svc_running_flag php)
     changed=0
-    [[ "$before_a" != "$after_a" || "$before_m" != "$after_m" ]] && changed=1
+    [[ "$before_a" != "$after_a" || "$before_m" != "$after_m" || "$before_php" != "$after_php" ]] && changed=1
     ok=0
     if [[ "$action" == "stop" ]]; then
-        [[ $after_a == 0 && $after_m == 0 ]] && ok=1
+        [[ $after_a == 0 && $after_m == 0 && $after_php == 0 ]] && ok=1
     else
-        [[ $after_a == 1 && $after_m == 1 ]] && ok=1
+        [[ $after_a == 1 && $after_m == 1 && $after_php == "$separate_php" ]] && ok=1
     fi
 
     if [[ $CLI_JSON == 1 ]]; then

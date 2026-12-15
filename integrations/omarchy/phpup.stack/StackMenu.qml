@@ -318,7 +318,8 @@ Ui.BarWidget {
                             text: modelData.name
                             enabled: root.components.apache?.running === true
                             onClicked: root.openTarget("http://localhost/" + encodeURIComponent(modelData.name)
-                                + (modelData.public === true ? "/public/" : "/"))
+                                + (modelData.public === true ? "/public/" : "/")
+                                + (modelData.entry === "index.htm" ? "index.htm" : ""))
                         }
                     }
                 }

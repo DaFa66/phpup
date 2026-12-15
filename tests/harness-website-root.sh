@@ -111,13 +111,16 @@ cmd_cli_website_root 3>"$tmp/result"
 grep -q '"code":"invalid_path"' "$tmp/result"
 
 DOC_ROOT="$tmp/apps"
-mkdir -p "$DOC_ROOT"/{empty,.hidden,"Plain site","Public site/public","Rewrite site/public"}
+mkdir -p "$DOC_ROOT"/{empty,.hidden,"Plain site","Public site/public","Rewrite site/public","Legacy HTML","Public HTML/public"}
 touch "$DOC_ROOT/.hidden/index.php" "$DOC_ROOT/Plain site/index.html" \
     "$DOC_ROOT/Public site/public/index.php" "$DOC_ROOT/Rewrite site/public/index.php"
+touch "$DOC_ROOT/Legacy HTML/index.htm" "$DOC_ROOT/Public HTML/public/index.htm"
 printf 'RewriteRule ^(.*)$ public/$1 [L]\n' > "$DOC_ROOT/Rewrite site/.htaccess"
 cmd_cli_apps 3>"$tmp/result"
-grep -qF '{"name":"Plain site","public":false}' "$tmp/result"
-grep -qF '{"name":"Public site","public":true}' "$tmp/result"
-grep -qF '{"name":"Rewrite site","public":false}' "$tmp/result"
+grep -qF '{"name":"Plain site","public":false,"entry":null}' "$tmp/result"
+grep -qF '{"name":"Public site","public":true,"entry":null}' "$tmp/result"
+grep -qF '{"name":"Rewrite site","public":false,"entry":null}' "$tmp/result"
+grep -qF '{"name":"Legacy HTML","public":false,"entry":"index.htm"}' "$tmp/result"
+grep -qF '{"name":"Public HTML","public":true,"entry":"index.htm"}' "$tmp/result"
 if grep -qE 'empty|\.hidden' "$tmp/result"; then exit 1; fi
 printf 'Website root checks passed\n'

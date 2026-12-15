@@ -49,7 +49,7 @@ WANTED="pacman_pkg_version detect_apache detect_mariadb php_via_apache
 fpm_socket fpm_unit_name apache_fpm_conf fpm_versions_installed
 fpm_active_version pacman_fpm_display_version summarize_pacman_outdated
 pacman_php_pkgs pacman_php_ready enable_php_extension_pacman
-pacman_sysupgrade apache_proc_name service_names cmd_cli_service
+pacman_sysupgrade apache_proc_name service_names cmd_cli_service cmd_cli_lifecycle
 switch_boot_state switch_disable_phpup_boot switch_restore_phpup_boot"
 
 : > "$TMP/lib.sh"
@@ -349,6 +349,29 @@ LOAD_STATE=not-found
 cmd_cli_service stop apache
 eq 'reports an unavailable service' "$?" 3
 eq 'does not stop an unavailable service' "$CALL_LOG" ''
+
+printf '\nWhole-stack service control:\n'
+detect_all() { STACK=1; }
+svc_running_flag() {
+    case "$1" in
+        apache) echo "$apache_running" ;;
+        mariadb) echo "$mariadb_running" ;;
+        php) echo "$php_running" ;;
+    esac
+}
+start_services() { php_running=1; }
+stop_services() { php_running=0; }
+CLI_JSON=0 CLI_QUIET=1 PORT_BUSY=""
+apache_running=1 mariadb_running=1 php_running=0
+cmd_cli_lifecycle start
+eq 'starts FPM when Apache and MariaDB are already running' "$php_running:$CLI_EXIT" '1:0'
+apache_running=0 mariadb_running=0 php_running=1
+cmd_cli_lifecycle stop
+eq 'stops FPM when it is the only service running' "$php_running:$CLI_EXIT" '0:0'
+start_services() { return 1; }
+apache_running=1 mariadb_running=1 php_running=0
+cmd_cli_lifecycle start
+eq 'reports a failed FPM start' "$CLI_EXIT" 1
 
 printf '\nRESULT: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
