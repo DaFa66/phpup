@@ -16,6 +16,8 @@ Ui.BarWidget {
     property string scriptPath: setting("scriptPath", Quickshell.env("HOME") + "/phpup/phpup.sh")
     property bool menuOpen: false
     property var snapshot: null
+    property bool appsOpen: false
+    property var apps: null
     readonly property var components: snapshot?.components ?? ({})
     readonly property bool complete: snapshot?.install.state === "complete"
     readonly property bool anyRunning: components.apache?.running === true
@@ -24,7 +26,17 @@ Ui.BarWidget {
         && components.php?.running === true && components.mariadb?.running === true
     readonly property string websiteRoot: localPath(snapshot?.paths?.www)
 
-    function close() { menuOpen = false }
+    function close() {
+        menuOpen = false
+        appsOpen = false
+    }
+
+    function showApps() {
+        appsOpen = true
+        if (!appRequest.running) appRequest.running = true
+    }
+
+    onAppsOpenChanged: menuScroll.contentY = 0
 
     function localPath(value) {
         return typeof value === "string" && value.length <= 4096
@@ -90,6 +102,27 @@ Ui.BarWidget {
         }
     }
 
+    Process {
+        id: appRequest
+        command: ["timeout", "8s", "bash", root.scriptPath, "apps", "--json"]
+        stdout: StdioCollector { id: appPayload; waitForEnd: true }
+        onExited: function(code) {
+            root.apps = null
+            if (code !== 0 || appPayload.text.length > 65536) return
+            try {
+                const data = JSON.parse(appPayload.text)
+                if (data.schema === 1 && Array.isArray(data.apps)) {
+                    root.apps = data.apps.slice(0, 100).filter(app =>
+                        typeof app?.name === "string" && app.name.length <= 255
+                        && app.name !== "" && !app.name.startsWith(".")
+                        && !/[\x00-\x1f\x7f/]/.test(app.name))
+                }
+            } catch (_) {
+                // Invalid output is rendered as unavailable.
+            }
+        }
+    }
+
     Timer {
         interval: 5000
         repeat: true
@@ -111,7 +144,9 @@ Ui.BarWidget {
         }
         tooltipText: strings.t("menu")
         onPressed: function(button) {
-            if (button === Qt.LeftButton) root.menuOpen = !root.menuOpen
+            if (button !== Qt.LeftButton) return
+            if (root.menuOpen) root.close()
+            else root.menuOpen = true
         }
     }
 
@@ -125,6 +160,7 @@ Ui.BarWidget {
         contentHeight: fittedContentHeight(content.implicitHeight)
 
         Flickable {
+            id: menuScroll
             width: parent.width
             height: parent.height
             contentHeight: content.implicitHeight
@@ -149,103 +185,143 @@ Ui.BarWidget {
                         font.pixelSize: Commons.Style.font.subtitle
                     }
                 }
-                StatusLabel {
-                    text: root.snapshot ? strings.t(root.snapshot.install.state)
-                        : strings.t(status.running ? "checking" : "unavailable")
+                Column {
+                    width: parent.width
+                    spacing: content.spacing
+                    visible: !root.appsOpen
+
+                    StatusLabel {
+                        text: root.snapshot ? strings.t(root.snapshot.install.state)
+                            : strings.t(status.running ? "checking" : "unavailable")
+                    }
+                    ServiceRow {
+                        visible: !!root.snapshot
+                        name: strings.t("apache")
+                        componentName: "apache"
+                        service: root.components.apache
+                    }
+                    ServiceRow {
+                        visible: !!root.snapshot
+                        name: strings.t("php")
+                        componentName: "php"
+                        service: root.components.php
+                    }
+                    ServiceRow {
+                        visible: !!root.snapshot
+                        name: strings.t("database")
+                        componentName: "mariadb"
+                        service: root.components.mariadb
+                    }
+                    MenuAction {
+                        visible: root.websiteRoot !== ""
+                        enabled: root.complete
+                        text: strings.t("root").arg(root.websiteRoot)
+                        tooltipText: strings.t("changeRoot")
+                        onClicked: {
+                            rootPicker.currentFolder = "file://" + root.websiteRoot.split("/").map(encodeURIComponent).join("/")
+                            root.close()
+                            rootPicker.open()
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: Commons.Style.space(1)
+                        color: Qt.alpha(Commons.Color.popups.text, 0.18)
+                    }
+
+                    MenuAction {
+                        visible: root.complete && !root.allRunning
+                        text: strings.t("start")
+                        onClicked: root.terminal(["start"], true)
+                    }
+                    MenuAction {
+                        visible: root.complete && root.anyRunning
+                        text: strings.t("stop")
+                        onClicked: root.terminal(["stop"], true)
+                    }
+                    MenuAction {
+                        visible: root.complete && root.anyRunning
+                        text: strings.t("restart")
+                        onClicked: root.terminal(["restart"], true)
+                    }
+                    MenuAction {
+                        visible: !!root.snapshot && root.snapshot.install.state !== "absent"
+                        text: strings.t("apps")
+                        onClicked: root.showApps()
+                    }
+                    MenuAction {
+                        visible: root.components.apache?.running === true
+                        text: strings.t("site")
+                        onClicked: root.openTarget("http://localhost/")
+                    }
+                    MenuAction {
+                        visible: root.components.apache?.running === true && root.components.phpmyadmin?.installed === true
+                        text: strings.t("admin")
+                        onClicked: root.openTarget("http://localhost/phpmyadmin/")
+                    }
+                    MenuAction {
+                        visible: root.snapshot?.install.state !== "absent" && root.websiteRoot !== ""
+                        text: strings.t("files")
+                        onClicked: root.openTarget(root.websiteRoot)
+                    }
+                    MenuAction {
+                        visible: root.components.mariadb?.running === true
+                        text: strings.t("backup")
+                        onClicked: root.terminal(["dashboard", "backup"])
+                    }
+                    MenuAction {
+                        visible: !!root.snapshot && !root.complete
+                        text: strings.t(root.snapshot?.install.state === "partial" ? "repair" : "install")
+                        onClicked: root.terminal(["dashboard", "install"])
+                    }
+                    MenuAction {
+                        visible: root.complete
+                        text: strings.t("update")
+                        onClicked: root.terminal(["dashboard", "update"])
+                    }
+                    MenuAction {
+                        visible: root.complete
+                        text: strings.t("phpVersion")
+                        onClicked: root.terminal(["dashboard", "fu"])
+                    }
+                    MenuAction {
+                        visible: root.complete
+                        text: strings.t("delete")
+                        onClicked: root.terminal(["dashboard", "delete"])
+                    }
+                    MenuAction { text: strings.t("dashboard"); onClicked: root.terminal([]) }
+                    MenuAction { text: strings.t("close"); onClicked: root.close() }
                 }
-                ServiceRow {
-                    visible: !!root.snapshot
-                    name: strings.t("apache")
-                    componentName: "apache"
-                    service: root.components.apache
-                }
-                ServiceRow {
-                    visible: !!root.snapshot
-                    name: strings.t("php")
-                    componentName: "php"
-                    service: root.components.php
-                }
-                ServiceRow {
-                    visible: !!root.snapshot
-                    name: strings.t("database")
-                    componentName: "mariadb"
-                    service: root.components.mariadb
-                }
-                MenuAction {
-                    visible: root.websiteRoot !== ""
-                    enabled: root.complete
-                    text: strings.t("root").arg(root.websiteRoot)
-                    tooltipText: strings.t("changeRoot")
-                    onClicked: {
-                        rootPicker.currentFolder = "file://" + root.websiteRoot.split("/").map(encodeURIComponent).join("/")
-                        root.close()
-                        rootPicker.open()
+
+                Column {
+                    width: parent.width
+                    spacing: content.spacing
+                    visible: root.appsOpen
+
+                    MenuAction {
+                        text: strings.t("appsBack")
+                        onClicked: root.appsOpen = false
+                    }
+                    StatusLabel {
+                        visible: appRequest.running || !root.apps || root.apps.length === 0
+                        text: strings.t(appRequest.running ? "appsLoading" : root.apps ? "appsEmpty" : "appsUnavailable")
+                    }
+                    StatusLabel {
+                        visible: root.components.apache?.running !== true && !!root.apps?.length
+                        text: strings.t("appsApacheStopped")
+                    }
+                    Repeater {
+                        model: appRequest.running ? [] : root.apps ?? []
+                        delegate: MenuAction {
+                            required property var modelData
+                            text: modelData.name
+                            enabled: root.components.apache?.running === true
+                            onClicked: root.openTarget("http://localhost/" + encodeURIComponent(modelData.name)
+                                + (modelData.public === true ? "/public/" : "/"))
+                        }
                     }
                 }
-
-                Rectangle {
-                    width: parent.width
-                    height: Commons.Style.space(1)
-                    color: Qt.alpha(Commons.Color.popups.text, 0.18)
-                }
-
-                MenuAction {
-                    visible: root.complete && !root.allRunning
-                    text: strings.t("start")
-                    onClicked: root.terminal(["start"], true)
-                }
-                MenuAction {
-                    visible: root.complete && root.anyRunning
-                    text: strings.t("stop")
-                    onClicked: root.terminal(["stop"], true)
-                }
-                MenuAction {
-                    visible: root.complete && root.anyRunning
-                    text: strings.t("restart")
-                    onClicked: root.terminal(["restart"], true)
-                }
-                MenuAction {
-                    visible: root.components.apache?.running === true
-                    text: strings.t("site")
-                    onClicked: root.openTarget("http://localhost/")
-                }
-                MenuAction {
-                    visible: root.components.apache?.running === true && root.components.phpmyadmin?.installed === true
-                    text: strings.t("admin")
-                    onClicked: root.openTarget("http://localhost/phpmyadmin/")
-                }
-                MenuAction {
-                    visible: root.snapshot?.install.state !== "absent" && root.websiteRoot !== ""
-                    text: strings.t("files")
-                    onClicked: root.openTarget(root.websiteRoot)
-                }
-                MenuAction {
-                    visible: root.components.mariadb?.running === true
-                    text: strings.t("backup")
-                    onClicked: root.terminal(["dashboard", "backup"])
-                }
-                MenuAction {
-                    visible: !!root.snapshot && !root.complete
-                    text: strings.t(root.snapshot?.install.state === "partial" ? "repair" : "install")
-                    onClicked: root.terminal(["dashboard", "install"])
-                }
-                MenuAction {
-                    visible: root.complete
-                    text: strings.t("update")
-                    onClicked: root.terminal(["dashboard", "update"])
-                }
-                MenuAction {
-                    visible: root.complete
-                    text: strings.t("phpVersion")
-                    onClicked: root.terminal(["dashboard", "fu"])
-                }
-                MenuAction {
-                    visible: root.complete
-                    text: strings.t("delete")
-                    onClicked: root.terminal(["dashboard", "delete"])
-                }
-                MenuAction { text: strings.t("dashboard"); onClicked: root.terminal([]) }
-                MenuAction { text: strings.t("close"); onClicked: root.close() }
             }
         }
     }

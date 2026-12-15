@@ -7020,6 +7020,34 @@ cmd_cli_service() {
     print_ok "$unit.service: $action complete."
 }
 
+cmd_cli_apps() {
+    local directory name public count=0 separator=""
+    [[ $CLI_JSON == 1 ]] && printf '{"schema":1,"apps":[' >&3
+    for directory in "$DOC_ROOT"/*; do
+        [[ -d "$directory" ]] || continue
+        name="${directory##*/}"
+        [[ "$name" != .* && "$name" != *[[:cntrl:]]* && ${#name} -le 255 ]] || continue
+        public=false
+        if [[ ! -f "$directory/index.php" && ! -f "$directory/index.html" && ! -f "$directory/index.htm" ]]; then
+            [[ -f "$directory/public/index.php" || -f "$directory/public/index.html" || -f "$directory/public/index.htm" ]] || continue
+            # Frameworks such as Trongate route to public/ from the project root.
+            if ! grep -qiE '^[[:space:]]*RewriteRule[[:space:]].*[[:space:]](\./)?public/' "$directory/.htaccess" 2>/dev/null; then
+                public=true
+            fi
+        fi
+        if [[ $CLI_JSON == 1 ]]; then
+            printf '%s{"name":%s,"public":%s}' "$separator" "$(jstr "$name")" "$public" >&3
+            separator=,
+        elif [[ $CLI_QUIET == 0 ]]; then
+            printf '%s\n' "$name" >&3
+        fi
+        count=$((count + 1))
+        [[ $count -lt 100 ]] || break
+    done
+    [[ $CLI_JSON == 1 ]] && printf ']}\n' >&3
+    CLI_EXIT=0
+}
+
 cmd_cli_usage() {
     [[ $CLI_QUIET == 1 ]] && { CLI_EXIT=0; return; }
     cat >&3 <<'USAGE'
@@ -7033,6 +7061,7 @@ Usage:
                                       control one service (pacman)
   phpup.sh dashboard [install|update|backup|website-root|delete|fu]
                                       open the dashboard or begin an action in a terminal
+  phpup.sh apps [--json]               list projects under the active website root
   phpup.sh backup [--json]          write one portable dump of every database and user
   phpup.sh switch [--to <target>] [--path <dir>] [--dry-run] [--list] [--add] [--json]
                                       hand ports 80/3306 to a foreign stack (XAMPP) or back;
@@ -7589,7 +7618,7 @@ parse_args() {
         case "$1" in
             status|start|stop|restart|switch|backup|restore|version|help)
                 CLI_VERB="$1"; CLI_MODE=1 ;;
-            website-root)
+            website-root|apps)
                 CLI_VERB="$1"; CLI_MODE=1 ;;
             --json|-Json|json) CLI_JSON=1 ;;
             --fast|-Fast|fast) CLI_FAST=1 ;;
@@ -7638,6 +7667,7 @@ run_cli() {
         backup)  cmd_cli_backup ;;
         restore) cmd_cli_restore ;;
         website-root) cmd_cli_website_root ;;
+        apps) cmd_cli_apps ;;
         *)
             [[ $CLI_EXIT == 2 ]] || printf 'Unknown command: %s\n' "$CLI_VERB" >&2
             [[ $CLI_QUIET == 0 ]] && printf "Run 'phpup.sh help' for usage.\n" >&2

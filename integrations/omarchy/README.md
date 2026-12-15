@@ -24,6 +24,9 @@ on open and every five seconds while visible.
 Click **Web root** to pick a directory. phpup validates the change and reloads
 Apache if it is running.
 
+Open **Apps** to launch a project from the active web root. The menu lists
+project folders with a PHP or HTML index at the top level or under `public/`.
+
 The menu also offers the terminal dashboard's actions, including Install or
 Repair, Update, Switch PHP version, Backup, and Delete. Actions
 open in your default terminal with phpup's usual sudo and confirmation prompts.
