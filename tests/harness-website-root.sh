@@ -2,7 +2,11 @@
 # Exercise document-root changes against a fixture without touching the host stack.
 set -e
 cd "$(dirname "$0")/.."
-source <(sed '$d' phpup.sh)
+# bash 3.2 (macOS) reads nothing from `source <(...)`: use a real file.
+_lib=$(mktemp)
+sed '$d' phpup.sh > "$_lib"
+source "$_lib"
+rm -f "$_lib"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

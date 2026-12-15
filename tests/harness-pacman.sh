@@ -211,7 +211,11 @@ fi
 
 printf '\nphpMyAdmin tarball validation:\n'
 (
-    source <(sed -n '/^install_pma_tarball() (/,/^)/p' phpup.sh)
+    # bash 3.2 (macOS) reads nothing from `source <(...)`: use a real file.
+    pma_fn=$(mktemp)
+    sed -n '/^install_pma_tarball() (/,/^)/p' phpup.sh > "$pma_fn"
+    source "$pma_fn"
+    rm -f "$pma_fn"
     print_info() { :; }
     print_err() { :; }
     curl() { cp "$archive" "${@: -1}"; }
