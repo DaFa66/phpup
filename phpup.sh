@@ -1151,7 +1151,8 @@ detect_all() {
         if [[ ${USE_PACMAN:-0} == 1 ]]; then
             pacman_php_ready "$(pacman_php_slot || echo php)" || return 0
             local pma_conf="/etc/httpd/conf/conf.d/phpup-phpmyadmin.conf"
-            if [[ -f "$pma_conf" ]] && ! grep -Fxq "Alias /phpmyadmin \"$(pma_path)\"" "$pma_conf"; then
+            if [[ ! -f "$pma_conf" ]] ||
+                ! grep -Fxq "Alias /phpmyadmin \"$(pma_path)\"" "$pma_conf"; then
                 return 0
             fi
         fi
@@ -2767,9 +2768,10 @@ enable_php_extension_pacman() {
     local stock="^;extension=${ext}([[:space:]]|;|$)"
     if grep -qE "$active" "$ini"; then
         # Older installs could activate both the example and the real entry.
-        # Retain the first active directive and leave the comments alone.
+        # Remove every active duplicate, then append one canonical entry.
         if [[ $(grep -cE "$active" "$ini") -gt 1 ]]; then
-            sudo sed -i -E "0,/${active}/b; /${active}/d" "$ini"
+            sudo sed -i -E "/${active}/d" "$ini" || return 1
+            printf 'extension=%s\n' "$ext" | sudo tee -a "$ini" > /dev/null || return 1
         fi
     elif grep -qE "$stock" "$ini"; then
         sudo sed -i -E "0,/${stock}/{s/^${stock}/extension=${ext}\\1/;}" "$ini"
@@ -3896,7 +3898,7 @@ cmd_install() {
                 PHPMYADMIN=1
             else
                 print_warn "phpMyAdmin tarball download failed — falling back to pacman package"
-                sudo pacman -S --noconfirm phpmyadmin && detect_phpmyadmin
+                sudo pacman -S --needed --noconfirm phpmyadmin && detect_phpmyadmin
             fi
         fi
 

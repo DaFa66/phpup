@@ -24,6 +24,8 @@ overview of every release.
 
 **Arch Linux and Omarchy join Linux, and the dashboard can point Apache at any site directory.**
 
+*Contributed by [Jonas (sasin91)](https://github.com/sasin91).*
+
 #### Added — Arch Linux and Omarchy (`pacman`) backend
 
 - **Native `pacman` backend alongside apt.** phpup auto-detects Arch and Omarchy from `/etc/os-release` and Omarchy's system marker, installs Apache `httpd`, PHP's two official slots, MariaDB and phpMyAdmin from official repositories, and supports `PHPPUP_BACKEND=pacman|arch|apt` overrides. No third-party repositories are added.

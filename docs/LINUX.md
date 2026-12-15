@@ -58,6 +58,8 @@ Both repos support `x86_64` and `arm64`.
 
 ### Arch Linux / Omarchy (`pacman`)
 
+The pacman backend was contributed by [Jonas (sasin91)](https://github.com/sasin91).
+
 Arch official repositories already carry current rolling releases — no third-party repositories are needed:
 
 | Component   | pacman Package(s)                                 | Config Location                        |
@@ -188,7 +190,7 @@ The hidden **`fu`** command switches PHP versions. On Debian/Ubuntu it uses the 
 
 On Arch Linux / Omarchy, `fu` switches between the two co-installable official slots, `php` (current rolling release) and `php-legacy` (older branch, currently 8.3). It installs any missing slot packages, rewrites `/etc/httpd/conf/conf.d/phpup-php-fpm.conf`, toggles `php-fpm` ↔ `php-fpm-legacy`, and manages `/usr/local/bin/php` for the legacy slot (`/usr/bin/php` stays pacman-owned). Routine `U` updates keep the selected slot.
 
-**Partial stack?** If one or more components are missing (a failed `fu` apply, a manually deleted directory, an interrupted install), the dashboard shows a **partial stack detected** notice and Install recovers only what's missing — websites, databases, and settings are preserved.
+**Partial stack?** If one or more components are missing (a failed `fu` apply, a manually deleted directory, an interrupted install, or a removed PHP extension package such as `php-gd`, `php-sqlite` or `php-sodium`), the dashboard shows a **partial stack detected** notice and Install recovers only what's missing — websites, databases, and settings are preserved.
 
 `fu` handles:
 - Installing the new versioned packages (`phpX.Y-cli` + `phpX.Y-fpm` on apt; `php-*` or `php-legacy-*` slot packages on Arch)

@@ -284,6 +284,10 @@ For prerequisites, directory layouts, component configuration, offline mode, ser
 to macOS (Intel and Apple silicon), Linux (x86_64 and arm64) and Windows on ARM.
 Proposed, not yet started.
 
+## Contributors
+
+- [Jonas (sasin91)](https://github.com/sasin91) — Arch Linux and Omarchy (`pacman`) backend and the `website-root` feature.
+
 ## Support
 
 - Project site: **[phpup.org](https://phpup.org)**
