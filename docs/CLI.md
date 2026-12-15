@@ -5,7 +5,7 @@ drive phpup without the interactive dashboard.
 
 Non-goal: a daemon, a socket API, or a rewrite of the install/update engine.
 
-**Status:** implemented — `phpup.ps1` 2.5.6 on Windows and `phpup.sh` 1.3.5 on macOS/Linux.
+**Status:** implemented — `phpup.ps1` 2.5.6 on Windows and `phpup.sh` 1.4.0 on macOS/Linux.
 The `switch` verb (section 13) is released on both platforms as of 2.5.6 and 1.3.5, including
 `--add` for registering a root without handing the ports over. The Windows desktop panel in
 [`panel/`](../panel/README.md) consumes this
@@ -72,7 +72,7 @@ Both scripts answer `version`, and with `--json` they emit a single object and n
 implementation answered. The same pair appears as `phpup.version` and `phpup.script` in
 the `status` payload (section 6), and it is required on both scripts — consumers must not
 infer the running version from the components. Each interactive dashboard prints it in the
-banner beside the wordmark (`phpup v1.3.5`), and the desktop panel shows it in its About popup.
+banner beside the wordmark (`phpup v1.4.0`), and the desktop panel shows it in its About popup.
 
 ## 3. Flags
 
@@ -333,8 +333,8 @@ GUI cadence: run `--watch 2` (or 3) as the poll source and take a full `status -
 
 ## 10. Versioning and docs
 
-- `phpup.ps1` → **2.5.6**, `phpup.sh` → **1.3.5** (patch increments; the middle digit is
-  reserved for a feature milestone).
+- `phpup.ps1` → **2.5.6**, `phpup.sh` → **1.4.0** (patch increments move the last digit; the
+  middle digit is a feature milestone, as with the Arch backend).
 - CHANGELOG entries, newest first.
 - README gains a short **Automation** section with the two invocation lines above.
 - This contract lives in `.junk/` until implemented, then promotes to `docs/CLI.md`.

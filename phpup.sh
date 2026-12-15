@@ -5,14 +5,14 @@
 #  GitHub: https://github.com/DaFa66/phpup
 #  Author: Simon Field (aka - DaFa)
 #  License: MIT
-#  Date: 2026-11-28
-#  Version: 1.3.5
+#  Date: 2026-12-15
+#  Version: 1.4.0
 # ============================================================
 
 # ---- Config -------------------------------------------------
 REMOTE_URL='https://raw.githubusercontent.com/DaFa66/phpup/HEAD/phpup.sh'
 # Runtime version (the script is usually streamed, so no file to grep).
-PHPUP_VERSION="1.3.5"
+PHPUP_VERSION="1.4.0"
 BASE_DIR="${HOME}/phpup"
 DEFAULT_DOC_ROOT="${BASE_DIR}/www"
 DOC_ROOT="$DEFAULT_DOC_ROOT"

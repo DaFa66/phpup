@@ -18,9 +18,11 @@ overview of every release.
 
 ---
 
-## [Unreleased]
+## [1.4.0-nix] — 2026-12-15
 
-### macOS/Linux (phpup.sh)
+### macOS/Linux (phpup.sh v1.4.0)
+
+*Previous platform update: [1.3.5-nix](#256-win--135-nix--2026-11-28).*
 
 **Arch Linux and Omarchy join Linux, and the dashboard can point Apache at any site directory.**
 
@@ -1847,6 +1849,7 @@ First stable release of the macOS and Linux backend. The `-beta` suffix is dropp
 
 | Version | Date | Key Changes |
 |---------|------|-------------|
+| [**1.4.0-nix**](#140-nix--2026-12-15) | 2026-12-15 | Native Arch Linux and Omarchy (`pacman`) backend; `phpup website-root` and dashboard `W`; Install repairs missing PHP-FPM and extensions; phpMyAdmin tarball validation and package fallback; duplicate mysqli repair; Update prompt names the full `pacman -Syu` and keeps the selected PHP slot |
 | [**1.3.5-nix**](#256-win--135-nix--2026-11-28) | 2026-11-28 | `b` writes every database and every account to one portable SQL file and `phpup backup` does it from a script; the hidden `phpup restore` lists those files and applies one only after a safety copy and a typed yes, and Install and Update offer the newest backup after a backend switch; MacPorts follows the newest series in the tree, and a series move carries the accounts and reads its datadirs as root |
 | [**1.3.4-nix**](#255-win--134-nix--2026-11-22) | 2026-11-22 | Handover aborts before phpup's boot state is touched when the registry write fails; a refused `systemctl disable` is read back and warned about instead of swallowed; `--remove`, `active_path`, `foreign_active` marker |
 | [**1.3.3-nix**](#254-win--133-nix--2026-11-21) | 2026-11-21 | `switch --add` registers a stack without touching the ports; the switch payload is one shape on both platforms; the handover logic is covered by the harness (34 → 42 checks on a POSIX host) |
