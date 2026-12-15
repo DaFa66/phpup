@@ -165,6 +165,11 @@ The panel is at **0.2.2 beta**, downloadable from
 [Releases](https://github.com/DaFa66/phpup/releases/tag/panel-v0.2.2-beta-win). Full build notes,
 settings and troubleshooting: [`panel/README.md`](panel/README.md).
 
+## Omarchy bar menu
+
+On Omarchy, the phpup widget puts stack status, service controls, and local site
+shortcuts in the bar. See the [installation guide](integrations/omarchy/README.md).
+
 ## Scripted use (CLI)
 
 Every verb accepts flags, so a GUI, tray app or CI job can drive phpup without the dashboard:

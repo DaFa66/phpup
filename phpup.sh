@@ -6987,6 +6987,39 @@ cmd_dashboard_website_root() {
     read -r -p 'Press Enter to return to the dashboard...'
 }
 
+cmd_cli_service() {
+    local action="${1:-}" component="${2:-}" unit slot port=""
+    if [[ $# != 2 || ( "$action" != start && "$action" != stop ) ]]; then
+        print_err "Usage: phpup.sh service start|stop apache|php|mariadb"
+        return 2
+    fi
+    if [[ ${USE_PACMAN:-0} != 1 ]]; then
+        print_err "Individual service control requires the pacman backend."
+        return 1
+    fi
+
+    case "$component" in
+        apache) unit=httpd; port=80 ;;
+        mariadb) unit=mariadb; port=3306 ;;
+        php)
+            slot=$(fpm_active_version) || { print_err "PHP-FPM is not installed."; return 3; }
+            unit=$(fpm_unit_name "$slot")
+            ;;
+        *) print_err "Unknown service: $component"; return 2 ;;
+    esac
+
+    if [[ $(systemctl show "$unit.service" --property=LoadState --value) != loaded ]]; then
+        print_err "$unit.service could not be loaded."
+        return 3
+    fi
+    if [[ "$action" == start && -n "$port" ]] && tcp_port_listening "$port" && ! port_owner_active "$port"; then
+        print_err "Port $port is already held by another stack."
+        return 5
+    fi
+    sudo systemctl "$action" "$unit.service" || return 1
+    print_ok "$unit.service: $action complete."
+}
+
 cmd_cli_usage() {
     [[ $CLI_QUIET == 1 ]] && { CLI_EXIT=0; return; }
     cat >&3 <<'USAGE'
@@ -6996,6 +7029,10 @@ Usage:
   phpup.sh                            interactive dashboard
   phpup.sh status [--fast] [--json]   report stack state
   phpup.sh start|stop|restart         control services (idempotent)
+  phpup.sh service start|stop apache|php|mariadb
+                                      control one service (pacman)
+  phpup.sh dashboard [install|update|backup|website-root|delete|fu]
+                                      open the dashboard or begin an action in a terminal
   phpup.sh backup [--json]          write one portable dump of every database and user
   phpup.sh switch [--to <target>] [--path <dir>] [--dry-run] [--list] [--add] [--json]
                                       hand ports 80/3306 to a foreign stack (XAMPP) or back;
@@ -7630,7 +7667,28 @@ init_stack_env() {
 }
 
 main() {
-    parse_args "$@"
+    local initial_action="" command
+    case "${1:-}" in
+        service)
+            shift
+            CLI_MODE=1
+            init_stack_env
+            cmd_cli_service "$@"
+            return $?
+            ;;
+        dashboard)
+            initial_action="${2:-}"
+            if [[ $# -gt 2 ]]; then
+                print_err "Usage: phpup.sh dashboard [install|update|backup|website-root|delete|fu]"
+                return 2
+            fi
+            case "$initial_action" in
+                ""|install|update|backup|website-root|delete|fu) ;;
+                *) print_err "Unknown dashboard action: $initial_action"; return 2 ;;
+            esac
+            ;;
+        *) parse_args "$@" ;;
+    esac
 
     if [[ $CLI_MODE == 1 ]]; then
         # fd3 = the real stdout, reserved for the payload. Everything else,
@@ -7654,10 +7712,14 @@ main() {
         # leave the Web Stack row stale)
         detect_all
         refresh_website_root
-        show_dashboard
-
-        printf "${BOLD}==> Enter command:${RESET} "
-        read -r command
+        if [[ -n "$initial_action" ]]; then
+            command="$initial_action"
+            initial_action=""
+        else
+            show_dashboard
+            printf "${BOLD}==> Enter command:${RESET} "
+            read -r command || return 0
+        fi
 
         printf "\n"
 

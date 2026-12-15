@@ -49,7 +49,7 @@ WANTED="pacman_pkg_version detect_apache detect_mariadb php_via_apache
 fpm_socket fpm_unit_name apache_fpm_conf fpm_versions_installed
 fpm_active_version pacman_fpm_display_version summarize_pacman_outdated
 pacman_php_pkgs pacman_php_ready enable_php_extension_pacman
-pacman_sysupgrade apache_proc_name service_names
+pacman_sysupgrade apache_proc_name service_names cmd_cli_service
 switch_boot_state switch_disable_phpup_boot switch_restore_phpup_boot"
 
 : > "$TMP/lib.sh"
@@ -317,6 +317,38 @@ if grep -qE 'pacman -Sy[^u]' phpup.sh; then
 else
     ok 'never runs partial pacman -Sy <pkg>'
 fi
+
+printf '\nIndividual service control:\n'
+print_ok() { :; }
+print_err() { :; }
+tcp_port_listening() { [[ $PORT_BUSY == "$1" ]]; }
+port_owner_active() { return 1; }
+systemctl() {
+    case "$1" in
+        show) printf '%s\n' "$LOAD_STATE" ;;
+        start|stop) CALL_LOG="${CALL_LOG}|systemctl $*" ;;
+    esac
+}
+PORT_BUSY=""
+LOAD_STATE=loaded
+printf 'SetHandler "proxy:unix:/run/php-fpm-legacy/php-fpm.sock|fcgi://localhost"\n' > "$FAKE_CONF"
+CALL_LOG=""
+cmd_cli_service stop php
+eq 'stops only the active legacy FPM unit' "$CALL_LOG" \
+    '|sudo systemctl stop php-fpm-legacy.service|systemctl stop php-fpm-legacy.service'
+CALL_LOG=""
+cmd_cli_service start mariadb
+eq 'starts MariaDB independently' "$CALL_LOG" \
+    '|sudo systemctl start mariadb.service|systemctl start mariadb.service'
+CALL_LOG=""
+PORT_BUSY=80
+cmd_cli_service start apache
+eq 'reports a conflicting Apache port' "$?" 5
+eq 'does not start Apache on a conflicting port' "$CALL_LOG" ''
+LOAD_STATE=not-found
+cmd_cli_service stop apache
+eq 'reports an unavailable service' "$?" 3
+eq 'does not stop an unavailable service' "$CALL_LOG" ''
 
 printf '\nRESULT: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
