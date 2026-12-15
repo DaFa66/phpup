@@ -208,7 +208,7 @@ Rationale for 0 on `status` when the stack is absent: the probe succeeded, "abse
 - `prerequisites` is `null` on macOS/Linux.
 - `backed` enums: `services.mode` = `none` | `process` | `service` | `mixed`;
   `install.state` = `absent` | `partial` | `complete`;
-  `platform.backend` = `direct` | `brew` | `apt` | `ports`.
+  `platform.backend` = `direct` | `brew` | `apt` | `pacman` | `ports`.
 - `warnings` / `errors` entries: `{ "code": "...", "component": "...|null", "message": "human text" }`.
   Codes in v1: `port_conflict`, `services_not_registered`, `stack_partial`,
   `php_prerelease`, `vc_redist_missing`, `php_not_on_path`, `php_apache_module_missing`,
@@ -508,7 +508,7 @@ unrelated run.
 A handover records the boot state it released on that stack's entry (`saved_start` on Windows,
 the two `saved_*` columns here), so switching back restores what the user actually had rather
 than assuming auto-start. On Windows that is the service start type read with `sc.exe qc`; on
-apt it is `systemctl is-enabled`; on macOS there is nothing to record because `brew services stop`
+apt and pacman it is `systemctl is-enabled`; on macOS there is nothing to record because `brew services stop`
 unloads the job outright. The record is cleared for a stack once the ports are handed back.
 
 ### Platform note

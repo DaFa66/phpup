@@ -18,6 +18,29 @@ overview of every release.
 
 ---
 
+## [Unreleased]
+
+### macOS/Linux (phpup.sh)
+
+**Arch Linux and Omarchy join Linux, and the dashboard can point Apache at any site directory.**
+
+#### Added — Arch Linux and Omarchy (`pacman`) backend
+
+- **Native `pacman` backend alongside apt.** phpup auto-detects Arch and Omarchy from `/etc/os-release` and Omarchy's system marker, installs Apache `httpd`, PHP's two official slots, MariaDB and phpMyAdmin from official repositories, and supports `PHPPUP_BACKEND=pacman|arch|apt` overrides. No third-party repositories are added.
+- **PHP slots and `fu`.** Manages Arch's co-installable `php` (current) and `php-legacy` (8.3) packages, extensions, FPM units and the `/usr/local/bin/php` shim, with rollback on failure. Routine `U` updates keep the selected slot; switching is explicit through `fu`.
+- **Apache `httpd` and systemd hardening.** Wires `mod_proxy_fcgi` through `/etc/httpd/conf/conf.d/phpup-php-fpm.conf`, writes `ProtectHome=off` and `ReadWritePaths` drop-ins rather than editing package-owned units, and routes Apache/MariaDB logs to `~/phpup/logs`.
+- **MariaDB initialization and rolling updates.** Runs `mariadb-install-db` when `/var/lib/mysql` is empty; update checks use `checkupdates`/`pacman -Qu` and apply with a full `pacman -Syu` (never a partial `-Sy`). On Omarchy, upgrades delegate to `omarchy-update-pacman`.
+- **Omarchy `mise` shim guard.** Detection checks `pacman -Qo` ownership so mise's PHP shim cannot fake an installed stack, and `manage_path` warns when the shim shadows `/usr/bin/php`.
+- **phpMyAdmin safety.** Tarball installs are validated and staged beside the target with rollback, and fall back to the pacman package when the archive is unusable.
+- **`phpup website-root` and dashboard `W`.** Reads or changes Apache's served directory on macOS and Linux, validates with Apache's config test, reloads or rolls back, and updates `status --json` (`paths.www`; `urls.phpinfo` becomes `null` for custom roots). Install/delete/backup/restore and switch hooks work with the pacman backend.
+- **Tests:** `tests/harness-pacman.sh` (49 checks), `tests/harness-website-root.sh`, and expanded backend tests cover detection, slot readiness, extension repair, tarball fallback, systemd hardening and full-upgrade routing.
+
+#### Fixed — Arch configuration
+
+- **Install repairs a PHP CLI without FPM or extensions** — a partial PHP install is completed for the active slot instead of being reported as installed, and `status` no longer calls the stack complete while FPM or the phpMyAdmin alias is missing.
+- **PHP extension setup no longer duplicates `mysqli`** — the Arch setup matches only the real commented list entry, repairs previously duplicated active entries, and leaves php.ini's documentation example alone.
+- **Update wording and scope** — the confirmation prompt names the full system upgrade, and the legacy-to-current switch is no longer bundled into routine updates.
+
 ## [2.5.6-win] / [1.3.5-nix] — 2026-11-28
 
 ### Windows (phpup.ps1 v2.5.6) and macOS/Linux (phpup.sh v1.3.5)
