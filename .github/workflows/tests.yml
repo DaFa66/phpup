@@ -16,7 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         # macOS matters: its /bin/bash is 3.2, the oldest shell phpup.sh must run on.
-        os: [ubuntu-latest, macos-latest]
+        # Intel image, not macos-latest: both ship bash 3.2, and the arm64 pool
+        # kept cancelling the job with "not acquired by Runner" under load.
+        os: [ubuntu-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
 
