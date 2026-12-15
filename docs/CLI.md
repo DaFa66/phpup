@@ -43,10 +43,22 @@ No arguments = today's interactive dashboard, byte-for-byte unchanged.
 | `restart` | stop + start | idempotent                                         |
 | `switch`  | stops one stack, starts another | hands ports 80/3306 over; see §13    |
 | `backup`  | writes a dump file | one portable SQL file; see §14                     |
+| `website-root` | reads or updates Apache configuration | macOS/Linux only, requires elevation to update |
 | `version` | none         | prints script version, no config or stack access   |
 | `help`    | none         | usage text, exit 0                                 |
 
 Reserved for v2, do not alias these names: `install`, `update`, `delete`, `doctor`.
+
+### Website root
+
+`phpup website-root` prints the configured path. Add `--path <dir>` to serve
+an existing absolute directory. phpup validates the change with Apache and
+reloads it if running. Pass the original `$HOME/phpup/www` path to restore
+the default. In `status --json`, `paths.www` reports the configured root
+and `urls.phpinfo` is null for custom roots.
+
+With `--json`, the command returns `schema`, `ok`, `code`, `path`, and
+`message`. JSON changes require root or cached sudo credentials.
 
 ### `version` output
 
@@ -279,14 +291,14 @@ from the verb response without a second call.
   ```
 
 - Derivation sources: `detect_all` (sets `STACK` and version globals), `is_service_running`,
-  `tcp_port_listening`, `port_holder_label`, `load_config`, and `USE_APT` / `USE_PORTS` for
+  `tcp_port_listening`, `port_holder_label`, `load_config`, and `USE_APT` / `USE_PACMAN` / `USE_PORTS` for
   `platform.backend`.
 - **Naming trap:** `config.json`'s `mariadb_port` and `php_port` hold MacPorts *port names*
   (`mariadb-13.1`, `php86`), not TCP port numbers. Do not map them to numeric ports. Map to
   the component's `version`, and report TCP `3306` for `ports`. Renaming those keys is a
   later config migration, not v1.
 - **MariaDB log path differs per backend:** MacPorts writes
-  `${PORT_PREFIX}/var/log/${MARIADB_PORT}/mariadb_error.log`; brew and apt use
+  `${PORT_PREFIX}/var/log/${MARIADB_PORT}/mariadb_error.log`; brew, apt, and pacman use
   `${LOGS_DIR}/mariadb_error.log`. `status` reports the path it would actually tail.
 
 ---
@@ -351,8 +363,9 @@ GUI cadence: run `--watch 2` (or 3) as the poll source and take a full `status -
    reserved for verbs that cannot act. Confirmed.
 2. **Registered services are reported on every platform**, not just Windows:
    `services.registered` plus a `services.items[]` array of `{name, registered, enabled}`.
-   On apt that is the `apache2` / `mariadb` units and their `is-enabled` state; on brew and
-   MacPorts it is the presence of the launchd plists.
+   On apt that is the `apache2` / `mariadb` units and their `is-enabled` state; on pacman
+   (Arch/Omarchy) that is `httpd` / `mariadb`; on brew and MacPorts it is the presence of the
+   launchd plists.
 3. **`--watch` is in v1**, because measurement forced the decision: process startup is
    0.85s on Windows, so a GUI polling with one process per tick would burn real CPU. `--watch`
    holds one process open and emits one NDJSON line per interval. Everything expensive is
@@ -509,7 +522,7 @@ label, and treats a directory without `xamppfiles` as XAMPP-VM, which cannot be 
 all because its stack lives inside a VM and never binds the host's 3306.
 
 Linux drives `/opt/lampp lampp startapache|startmysql` and records `systemctl is-enabled` for
-`apache2` and `mariadb` so it can disable them at boot during the handover and restore them after.
+`apache2` (apt) or `httpd` (pacman) and `mariadb` so it can disable them at boot during the handover and restore them after.
 
 On macOS the port probe trusts `port_owner_active()` before any listener path: Apache runs as
 root (invisible to an unprivileged `lsof`) and the MariaDB binary lives in the brew prefix rather
