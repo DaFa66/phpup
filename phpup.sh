@@ -7035,12 +7035,24 @@ cmd_cli_apps() {
             entry=index.htm
         else
             [[ -f "$directory/public/index.php" || -f "$directory/public/index.html" || -f "$directory/public/index.htm" ]] || continue
-            # Frameworks such as Trongate route to public/ from the project root.
-            if ! grep -qiE '^[[:space:]]*RewriteRule[[:space:]].*[[:space:]](\./)?public/' "$directory/.htaccess" 2>/dev/null; then
-                public=true
-            fi
             if [[ ! -f "$directory/public/index.php" && ! -f "$directory/public/index.html" ]]; then
                 entry=index.htm
+            fi
+            # Recognize rules that route the launch URL, including Trongate's
+            # catch-all. A rule for assets alone does not route the entry point.
+            if ! awk -v entry="$entry" '
+                tolower($1) == "rewriterule" {
+                    target = $3
+                    sub(/^\.\//, "", target)
+                    if ((($2 == "(.*)" || $2 == "^(.*)" || $2 == "(.*)$" || $2 == "^(.*)$") &&
+                         target == "public/$1") ||
+                        (entry == "" && $2 == "^$" && target == "public/") ||
+                        (entry == "index.htm" && $2 == "^index\\.htm$" && target == "public/index.htm"))
+                        found = 1
+                }
+                END { exit !found }
+            ' "$directory/.htaccess" 2>/dev/null; then
+                public=true
             fi
         fi
         if [[ $CLI_JSON == 1 ]]; then
