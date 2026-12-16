@@ -7036,11 +7036,11 @@ cmd_cli_apps() {
         else
             [[ -f "$directory/public/index.php" || -f "$directory/public/index.html" || -f "$directory/public/index.htm" ]] || continue
             # Frameworks such as Trongate route to public/ from the project root.
+            if ! grep -qiE '^[[:space:]]*RewriteRule[[:space:]].*[[:space:]](\./)?public/' "$directory/.htaccess" 2>/dev/null; then
+                public=true
+            fi
             if [[ ! -f "$directory/public/index.php" && ! -f "$directory/public/index.html" ]]; then
-                public=true
                 entry=index.htm
-            elif ! grep -qiE '^[[:space:]]*RewriteRule[[:space:]].*[[:space:]](\./)?public/' "$directory/.htaccess" 2>/dev/null; then
-                public=true
             fi
         fi
         if [[ $CLI_JSON == 1 ]]; then
