@@ -18,6 +18,23 @@ overview of every release.
 
 ---
 
+## [Unreleased]
+
+### macOS/Linux (phpup.sh, unreleased)
+
+**An Omarchy bar menu for phpup, with per-service controls and a project launcher.**
+
+*Contributed by [Jonas (sasin91)](https://github.com/sasin91).*
+
+#### Added — Omarchy bar menu
+
+- **Native Omarchy bar widget** (`integrations/omarchy/phpup.stack`). Shows Apache, PHP-FPM and MariaDB status, starts and stops each service on its own, offers a folder picker for the web root, launches projects found under the active website root, and opens the dashboard actions in the default terminal. Setup: [`integrations/omarchy/README.md`](integrations/omarchy/README.md).
+- **`phpup service start|stop apache|php|mariadb`.** Controls one unit on the pacman backend (`httpd`, `mariadb`, or the active FPM slot), refusing a start while another stack holds its port.
+- **`phpup apps [--json]`.** Lists projects under the active website root with a PHP or HTML entry point at the top level or under `public/`, reporting the `public/` launch address and an `index.htm` entry. Root rewrites such as Trongate's catch-all are recognised; assets-only rules are not treated as routing the entry point.
+- **`phpup dashboard [install|update|backup|website-root|delete|fu]`.** Opens the terminal dashboard at a specific action.
+- **Fixed in review:** whole-stack `start`/`stop` includes PHP-FPM when it runs separately from Apache, an FPM-only failure reports failure, and a project with an `index.htm` entry point opens at the address its rewrite rules expect.
+- **Tests:** `tests/harness-pacman.sh` covers the FPM-only lifecycle cases and `tests/harness-website-root.sh` covers root, `public/`, `index.htm` and rewrite app discovery.
+
 ## [1.4.0-nix] — 2026-12-15
 
 ### macOS/Linux (phpup.sh v1.4.0)

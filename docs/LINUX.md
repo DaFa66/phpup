@@ -204,6 +204,14 @@ phpup uses `systemctl` for service management:
 | **R** | Restart Apache + MariaDB + active PHP-FPM (`systemctl restart`) |
 | **S** | Toggle — stops if running, starts if stopped (all FPM versions stopped explicitly — systemd's `php*-fpm` glob is unreliable) |
 
+On the pacman backend the CLI can control one service on its own. The Omarchy bar menu uses this verb for its service rows:
+
+```bash
+phpup service start|stop apache|php|mariadb
+```
+
+`apache` is `httpd.service`, `mariadb` is `mariadb.service`, and `php` is the FPM unit for the active slot (`php-fpm.service` or `php-fpm-legacy.service`). Starting Apache or MariaDB is refused while another stack holds its port. See [`docs/CLI.md`](CLI.md) §17.
+
 ## Why PHP-FPM over mod_php?
 
 phpup moved Linux from the legacy `mod_php` Apache module to **Apache + PHP-FPM**. Benchmarks (identical PHP workload, same load tool, on the same hardware) show the shape of the difference:
@@ -293,6 +301,14 @@ phpup website-root --path "$HOME/phpup/www"
 ```
 
 The first command prints the current directory; `--path` accepts an existing absolute directory. phpup validates the change with Apache's config test, reloads Apache if it is running, and restores the previous configuration if the test fails. Your files stay where they are. `status --json` reports the configured root in `paths.www` and sets `urls.phpinfo` to `null` for a custom root.
+
+## Listing projects (`apps`)
+
+`phpup apps --json` lists the project folders under the active website root for a launcher. A folder is listed when it has `index.php`, `index.html` or `index.htm` at its top level, or `public/index.php`, `public/index.html` or `public/index.htm`. When a root `.htaccess` routes the project root to `public/` (Trongate's catch-all, or a `^$ public/` rule), the launch address stays the project root, and `entry` reports `index.htm` when that is the entry point. An assets-only rewrite rule does not change the launch address. The payload and exit codes are in [`docs/CLI.md`](CLI.md) §16.
+
+## Omarchy bar menu
+
+On Omarchy, [`integrations/omarchy/phpup.stack`](../integrations/omarchy/README.md) adds a bar widget with Apache, PHP-FPM and MariaDB status, a start and stop row for each service, **Web root** (a folder picker that applies the change through phpup's validation), **Apps** (a launcher for the projects `phpup apps` finds) and the dashboard's terminal actions. Install it from a checkout with the steps in [`integrations/omarchy/README.md`](../integrations/omarchy/README.md). It reads `phpup status --json --fast` and expects `phpup.sh` at `~/phpup/phpup.sh` unless `scriptPath` is set.
 
 ## WSL2
 

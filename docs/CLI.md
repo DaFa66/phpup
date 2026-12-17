@@ -41,6 +41,9 @@ No arguments = today's interactive dashboard, byte-for-byte unchanged.
 | `start`   | starts       | idempotent                                         |
 | `stop`    | stops        | idempotent                                         |
 | `restart` | stop + start | idempotent                                         |
+| `service` | starts or stops one service | `phpup.sh` only, pacman backend; `service start\|stop apache\|php\|mariadb`; see §17 |
+| `dashboard` | opens the interactive terminal dashboard | `phpup.sh` only, optional action; see §18 |
+| `apps`    | none         | `phpup.sh` only; lists projects under the website root; see §16 |
 | `switch`  | stops one stack, starts another | hands ports 80/3306 over; see §13    |
 | `backup`  | writes a dump file | one portable SQL file; see §14                     |
 | `website-root` | reads or updates Apache configuration | macOS/Linux only, requires elevation to update |
@@ -48,6 +51,9 @@ No arguments = today's interactive dashboard, byte-for-byte unchanged.
 | `help`    | none         | usage text, exit 0                                 |
 
 Reserved for v2, do not alias these names: `install`, `update`, `delete`, `doctor`.
+
+`phpup.sh` also carries the macOS/Linux-only helpers the Omarchy bar menu drives: `apps` (§16),
+`service` (§17) and `dashboard` (§18). `phpup.ps1` does not implement them.
 
 ### Website root
 
@@ -614,3 +620,39 @@ and restoring:
 ```
 
 Exit codes: `0` restored or listed, `1` cancelled, failed, or MariaDB stopped, `2` no such file, `3` stack not installed.
+
+---
+
+## 16. `apps` (macOS/Linux)
+
+```
+phpup apps [--json] [--quiet]
+```
+
+Lists the projects under the active website root (`paths.www`), at most 100, as JSON on stdout with `--json`:
+
+```json
+{"schema": 1, "apps": [{"name": "chirper", "public": true, "entry": null}, {"name": "legacy", "public": false, "entry": "index.htm"}]}
+```
+
+A folder is listed when it has `index.php` or `index.html` at its top level or under `public/`, or an `index.htm` at either level. Dot folders, control characters in names and names over 255 characters are skipped. `public` is `true` when the launch address is the `public/` folder; it is `false` when a root `.htaccess` rewrite serves the project from its root, which covers a catch-all `RewriteRule (.*) public/$1 [L]` (Trongate's pattern), `RewriteRule ^$ public/ [L]` and `RewriteRule ^index\.htm$ public/index.htm [L]`. An assets-only rule such as `RewriteRule ^assets/(.*)$ public/assets/$1 [L]` does not count as routing the entry point. `entry` is `"index.htm"` when that is the entry point, otherwise `null`.
+
+Without `--json` it prints one name per line. Exit codes: `0` ok, `2` usage.
+
+## 17. `service` (pacman)
+
+```
+phpup service start|stop apache|php|mariadb
+```
+
+Starts or stops one unit on the pacman backend: `httpd.service`, `mariadb.service`, or the FPM unit for the active PHP slot (`php-fpm.service` or `php-fpm-legacy.service`). Starting Apache or MariaDB is refused with exit `5` while another stack holds its port. A PHP slot that is not installed, or a unit that is not loaded, exits `3` before anything changes.
+
+There is no `--json` payload for this verb. Exit codes: `0` ok, `1` not the pacman backend or `systemctl` failed, `2` usage or unknown component, `3` not installed or unit unavailable, `5` port conflict.
+
+## 18. `dashboard` (macOS/Linux)
+
+```
+phpup dashboard [install|update|backup|website-root|delete|fu]
+```
+
+Opens the interactive terminal dashboard and, when an action is named, runs that dashboard command first. With no argument it opens the dashboard prompt. The actions are interactive, so this verb is for a terminal rather than a pipe; an unknown action or extra arguments exit `2`.

@@ -177,6 +177,9 @@ Every verb accepts flags, so a GUI, tray app or CI job can drive phpup without t
 ```
 phpup status [--json] [--fast] [--watch N] [--quiet]
 phpup start|stop|restart [--json] [--quiet]
+phpup service start|stop apache|php|mariadb
+phpup dashboard [install|update|backup|website-root|delete|fu]
+phpup apps [--json]
 phpup backup [--json] [--quiet]
 phpup website-root [--path <dir>] [--json]
 phpup switch [--to <stack>] [--add --path <dir>] [--list] [--dry-run] [--json]
@@ -194,6 +197,8 @@ phpup help
   installed · `4` elevation required · `5` port conflict.
 - The status schema is versioned (`schema: 1`), always fully populated — unknown values are
   `null`, never omitted — and additive only.
+- `service`, `dashboard` and `apps` are `phpup.sh` verbs (macOS/Linux); `service` requires the
+  pacman backend. `apps` and `service` are what the Omarchy bar menu calls.
 
 `install`, `update`, `restore`, `delete` and `doctor` are reserved for v2, once they have
 non-interactive modes. `switch` is implemented now: released on both platforms in 2.5.6 and 1.3.5,
@@ -285,7 +290,7 @@ Proposed, not yet started.
 
 ## Contributors
 
-- [Jonas (sasin91)](https://github.com/sasin91) — Arch Linux and Omarchy (`pacman`) backend and the `website-root` feature.
+- [Jonas (sasin91)](https://github.com/sasin91) — Arch Linux and Omarchy (`pacman`) backend, the `website-root` feature and the Omarchy bar menu.
 
 ## Support
 
