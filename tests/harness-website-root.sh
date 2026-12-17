@@ -109,4 +109,28 @@ CLI_JSON=1
 cmd_cli_website_root 3>"$tmp/result"
 [[ $CLI_EXIT == 2 ]]
 grep -q '"code":"invalid_path"' "$tmp/result"
+
+DOC_ROOT="$tmp/apps"
+mkdir -p "$DOC_ROOT"/{empty,.hidden,"Plain site","Public site/public","Rewrite site/public","Legacy HTML","Public HTML/public"}
+mkdir -p "$DOC_ROOT/Rewrite HTM/public"
+mkdir -p "$DOC_ROOT/Assets rewrite/public" "$DOC_ROOT/Root rewrite/public"
+touch "$DOC_ROOT/.hidden/index.php" "$DOC_ROOT/Plain site/index.html" \
+    "$DOC_ROOT/Public site/public/index.php" "$DOC_ROOT/Rewrite site/public/index.php"
+touch "$DOC_ROOT/Legacy HTML/index.htm" "$DOC_ROOT/Public HTML/public/index.htm"
+touch "$DOC_ROOT/Rewrite HTM/public/index.htm"
+touch "$DOC_ROOT/Assets rewrite/public/index.php" "$DOC_ROOT/Root rewrite/public/index.html"
+printf 'RewriteRule ^assets/(.*)$ public/assets/$1 [L]\n' > "$DOC_ROOT/Assets rewrite/.htaccess"
+printf 'RewriteRule ^$ public/ [L]\n' > "$DOC_ROOT/Root rewrite/.htaccess"
+printf 'RewriteRule (.*) public/$1 [L]\n' > "$DOC_ROOT/Rewrite HTM/.htaccess"
+printf 'RewriteRule ^(.*)$ public/$1 [L]\n' > "$DOC_ROOT/Rewrite site/.htaccess"
+cmd_cli_apps 3>"$tmp/result"
+grep -qF '{"name":"Plain site","public":false,"entry":null}' "$tmp/result"
+grep -qF '{"name":"Public site","public":true,"entry":null}' "$tmp/result"
+grep -qF '{"name":"Rewrite site","public":false,"entry":null}' "$tmp/result"
+grep -qF '{"name":"Legacy HTML","public":false,"entry":"index.htm"}' "$tmp/result"
+grep -qF '{"name":"Public HTML","public":true,"entry":"index.htm"}' "$tmp/result"
+grep -qF '{"name":"Rewrite HTM","public":false,"entry":"index.htm"}' "$tmp/result"
+grep -qF '{"name":"Assets rewrite","public":true,"entry":null}' "$tmp/result"
+grep -qF '{"name":"Root rewrite","public":false,"entry":null}' "$tmp/result"
+if grep -qE 'empty|\.hidden' "$tmp/result"; then exit 1; fi
 printf 'Website root checks passed\n'
